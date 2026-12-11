@@ -1,0 +1,24 @@
+project('splash-overview', 'cpp',
+  version: '0.1.0',
+  license: 'GPL-2.0-or-later',
+  default_options: ['cpp_std=c++17', 'buildtype=release', 'warning_level=2'])
+
+wayfire = dependency('wayfire')
+wlroots = dependency('wlroots-0.19')
+cairo   = dependency('cairo')
+
+plugindir   = wayfire.get_variable(pkgconfig: 'plugindir')
+metadatadir = wayfire.get_variable(pkgconfig: 'metadatadir')
+
+# helpers Wayfire installs as static libraries for out-of-tree plugins
+cpp = meson.get_compiler('cpp')
+libdir = wayfire.get_variable(pkgconfig: 'libdir')
+move_drag = cpp.find_library('wayfire-move-drag-interface', dirs: libdir)
+
+shared_module('splash-overview', 'splash-overview.cpp',
+  dependencies: [wayfire, wlroots, cairo, move_drag],
+  cpp_args: ['-DWLR_USE_UNSTABLE', '-DWAYFIRE_PLUGIN'],
+  install: true,
+  install_dir: plugindir)
+
+install_data('splash-overview.xml', install_dir: metadatadir)

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=SplashOS
+Comment=The SplashOS desktop (Wayfire + splash-shell)
+Exec=/usr/bin/splash-session
+TryExec=/usr/bin/splash-session
+Type=Application
+DesktopNames=SplashOS

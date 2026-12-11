@@ -1,0 +1,21 @@
+# Fetch the login screen background (Bing's image of the day) into
+# /var/lib/splashos/wallpaper (shared with the desktop background). Runs as
+# the greeter account; the login screen
+# never waits for it - it shows the cached image and crossfades when a new
+# one arrives.
+[Unit]
+Description=Fetch the login screen wallpaper
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=greeter
+Group=greeter
+ExecStart=/usr/bin/splash-shell --update-wallpaper
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/splashos/wallpaper

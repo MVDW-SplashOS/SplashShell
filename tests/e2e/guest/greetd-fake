@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Fake greetd for the e2e tests: `greetd-fake SOCKET MODE`. Runs the login
+screen's protocol paths a real greetd cannot be made to take on demand.
+
+MODE other-error  every create_session fails with a non-authentication error
+     ok           any password is accepted, start_session succeeds
+"""
+import json
+import os
+import socket
+import struct
+import sys
+
+path, mode = sys.argv[1], sys.argv[2]
+try:
+    os.unlink(path)
+except FileNotFoundError:
+    pass
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(path)
+os.chmod(path, 0o777)
+srv.listen(4)
+
+
+def reply(conn, obj):
+    body = json.dumps(obj).encode()
+    conn.sendall(struct.pack("=I", len(body)) + body)
+
+
+while True:
+    conn, _ = srv.accept()
+    with conn:
+        while True:
+            head = conn.recv(4)
+            if len(head) < 4:
+                break
+            (n,) = struct.unpack("=I", head)
+            body = b""
+            while len(body) < n:
+                body += conn.recv(n - len(body))
+            req = json.loads(body)
+            print("fake greetd:", req["type"], flush=True)
+            if req["type"] == "create_session":
+                if mode == "other-error":
+                    reply(conn, {"type": "error", "error_type": "error", "description": "no session"})
+                else:
+                    reply(conn, {"type": "auth_message", "auth_message_type": "secret",
+                                 "auth_message": "Password:"})
+            else:
+                reply(conn, {"type": "success"})

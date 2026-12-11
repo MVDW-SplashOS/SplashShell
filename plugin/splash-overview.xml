@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<wayfire>
+	<plugin name="splash-overview">
+		<_short>SplashOS Overview</_short>
+		<_long>GNOME-style Activities overview: workspaces as a strip of cards, windows spread out, dynamic workspaces. Driven by splash-shell over IPC.</_long>
+		<category>Desktop</category>
+		<option name="duration" type="int">
+			<_short>Animation duration (ms)</_short>
+			<default>300</default>
+			<min>0</min>
+		</option>
+		<option name="background" type="color">
+			<_short>Backdrop color</_short>
+			<default>#0D1424FF</default>
+		</option>
+		<option name="neighbour_dim" type="double">
+			<_short>Brightness of the neighbouring workspaces</_short>
+			<default>0.8</default>
+			<min>0.0</min>
+			<max>1.0</max>
+		</option>
+	</plugin>
+</wayfire>

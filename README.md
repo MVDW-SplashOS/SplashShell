@@ -1,0 +1,210 @@
+# SplashShell
+
+The SplashOS desktop: [Wayfire](https://wayfire.org) as the compositor and
+`splash-shell`, a libadwaita shell written in Rust that looks and behaves
+like GNOME. The same binary is also the login screen
+(`splash-shell --greeter`, see [Login screen](#login-screen)).
+
+- **Top bar** - the Activities button with the workspace indicator (a pill
+  for the current workspace, dots for the others; scroll to switch), the
+  clock with a calendar, and the status icons (network, volume, battery)
+  that open the quick settings. Opaque on the desktop, transparent in the
+  overview.
+- **Quick settings** - battery level, Settings (SplashOS Settings, GNOME's
+  if it is missing) / Log Out / Restart / Power Off, a volume slider with mute (PipeWire via `wpctl`, live through
+  `pactl subscribe`), a brightness slider when the machine has a backlight
+  (sysfs, set through logind `SetBrightness`: no root), and the Wi-Fi tile:
+  on/off plus the network list - connect to saved/open networks, enter a
+  password for new ones (handed to `nmcli --ask` on stdin, never on its
+  command line), click the connected one to disconnect
+  (NetworkManager via `nmcli`, live through `nmcli monitor`). Battery from
+  UPower; the parts without hardware stay hidden.
+- **Laptop keys** - volume up/down/mute and brightness up/down (Wayfire
+  `[command]` bindings -> `splash-shell --volume-up` ...) with a GNOME-style
+  on-screen display.
+- **Activities overview** (`Super`, or the Activities button) - a search
+  field, the current workspace as a rounded card on a dark backdrop with
+  its windows arranged inside by Wayfire's `scale` plugin, the
+  neighbouring workspaces peeking in from the sides (click to switch), and
+  the dash: favorites | running apps | app grid. `Super+A` / the grid
+  button: all apps (refreshed when apps are installed or removed). Typing
+  searches the apps; Enter launches the first.
+- **Workspaces** - a row of 4 in Wayfire; the shell shows the used ones
+  plus one empty one, like GNOME's dynamic workspaces. `Super+Page Up/Down`
+  or `Ctrl+Alt+Left/Right` switch, with `Shift` the window moves along.
+- **Monitors** - like GNOME: the background on every monitor, the top
+  bar, overview and on-screen display on the primary (the first one).
+  Plugging monitors in or out and mode changes are followed; workspace and
+  overview calls go to the primary's Wayfire output.
+- **Background** - Bing's image of the day, the same one the login screen
+  shows (`/var/lib/splashos/wallpaper`, fetched by `splash-shell
+  --update-wallpaper`; `src/wallpaper.rs` serves both). Decoded once off
+  the main thread for all monitors; a new image replaces it live.
+- **Login animation** - the login screen zooms out into black; the desktop
+  zooms in out of black, the top bar slides down and the dash icons fly in
+  from below the screen.
+
+## splash-overview (Wayfire plugin, `plugin/`)
+
+The overview's workspace strip is a Wayfire plugin (C++): the workspaces
+as rounded cards on a dark backdrop, the current one's windows spread out
+inside its card, neighbours peeking in. Click a window to pick it, click a
+neighbour to slide to it, drag a window onto another card to move it there,
+click empty space to close. It also makes the workspaces dynamic like
+GNOME's (the used ones plus one empty one, up to 16).
+
+It renders below the TOP/OVERLAY layers and grabs input only up to the
+WORKSPACE layer, so the shell's top bar, search field and dash stay on top
+and clickable; its cards use their own workspace streams without the
+shell's panels. The shell drives it over IPC (`splash-overview/open`,
+`/close`, `/info`, `/set-layout`) and follows it through
+`plugin-activation-state-changed`. Without the plugin the shell falls back
+to Wayfire's `scale` plus cards drawn by its own background.
+
+    meson setup plugin/build plugin && ninja -C plugin/build install
+
+Every surface is a GTK4 window on wlr-layer-shell (gtk4-layer-shell). The
+shell talks to Wayfire over its IPC socket (`ipc` + `ipc-rules` plugins):
+it toggles `scale`, lists and focuses windows, and follows scale's state
+through `plugin-activation-state-changed` events, so picking a window in
+scale also closes the overview.
+
+## Session
+
+| File | Installed as | Role |
+|------|--------------|------|
+| `data/splash-session` | `/usr/bin/splash-session` | session launcher (environment, Flatpak data dirs, `wayfire -c ...`) |
+| `data/wayfire.ini` | `/usr/share/splashos/wayfire.ini` | default Wayfire config; `~/.config/wayfire.ini` wins |
+| `data/render-env` | `/usr/share/splashos/render-env` | GTK renderer choice (cairo only when Mesa would fall back to softpipe), sourced by the session and the greeter |
+| `data/splashos.desktop` | `/usr/share/wayland-sessions/` | session entry |
+
+The login screen (`splash-shell --greeter`) starts `/usr/bin/splash-session` through greetd. Wayfire
+autostarts `splash-shell`; `splash-shell --overview` / `--apps` (Wayfire
+bindings) forward to the running shell.
+
+## Login screen
+
+`splash-shell --greeter` is the greetd greeter (`src/greeter/`), shown
+fullscreen by cage. Modelled on the macOS login window: Bing's image of the
+day as the background, a large clock, the users as avatars (AccountsService
+pictures, initials otherwise), a pill password field that shakes on a wrong
+password, and Sleep / Restart / Shut Down at the bottom. A successful login
+zooms the login screen out into black; the desktop then zooms in from black
+with its dash icons flying in.
+
+Booting flows into it: its first frame is the boot screen's last picture
+(the Splash Boot Manager logo plus the completed progress bar,
+pixel-identical to `splash-boot-screen`), which then dissolves into the
+login screen while the wallpaper settles from a slight zoom. With cage's
+`CAGE_DEFER_OUTPUTS=1` (SplashOS cage patch) the display keeps the boot
+screen until that first frame replaces it, so there is no black frame in
+between.
+
+| Piece | Role |
+|-------|------|
+| greetd | PAM, logind session, VT 1; runs the greeter as user `greeter` |
+| cage | kiosk Wayland compositor for the greeter |
+| `splash-shell --greeter` | user + password, then asks greetd to start `splash-session` |
+
+greetd config (`/etc/greetd/config.toml`, written by the desktop-gnome
+edition, simplified):
+
+```toml
+[terminal]
+vt = 1
+
+[default_session]
+command = "env CAGE_DEFER_OUTPUTS=1 cage -d -s -- splash-shell --greeter"
+user = "greeter"
+```
+
+The logo is read from `/usr/share/splashos/boot-logo-static.raw`
+(installed by SplashBootScreen).
+
+### Wallpaper
+
+`splash-greeter-wallpaper.timer` runs `splash-shell --update-wallpaper` as
+the greeter user shortly after boot and every 3 hours. It asks Bing for its
+last eight images of the day, picks the newest one whose title or credit
+reads like a nature photo (newest overall otherwise), and stores the UHD
+version as `/var/lib/splashos/wallpaper/current.jpg` + `current.json`
+(world-readable: the desktop shows the same image). The login screen shows
+the cached image immediately (a dark gradient before the first download)
+and crossfades when a new one arrives; the desktop swaps it in. The
+desktop's login animation waits for the image to decode (at most 1.5 s).
+
+### Development
+
+    SPLASH_GREETER_WALLPAPER_DIR=/tmp/wp target/release/splash-shell --update-wallpaper
+    SPLASH_GREETER_DEMO=1 SPLASH_GREETER_LOGO=path/to/boot-logo-static.raw \
+        SPLASH_GREETER_WALLPAPER_DIR=/tmp/wp target/release/splash-shell --greeter
+
+Demo mode runs windowed without greetd and accepts the password `splash`.
+
+The first-frame test compares against `splash-boot-screen` renders:
+
+    SPLASH_TEST_LOGO=boot-logo-static.raw \
+    SPLASH_TEST_REF_1280x800=ref-1280x800.bin cargo test
+
+(`ref-*.bin`: `SPLASH_TEST_XRES=1280 SPLASH_TEST_YRES=800 FB0=ref-1280x800.bin
+SPLASH_TEST_PROGRESS=1 splash-boot-screen` on a zero-filled file.)
+
+## Tests
+
+Unit tests (pure logic: greetd protocol against a fake greetd, image of the
+day against a fake curl, nmcli/wpctl parsing, layout, app search, the boot
+picture):
+
+    cargo test
+
+End-to-end tests (`tests/e2e/`) boot the real SplashOS image in QEMU/KVM,
+read-only (`snapshot=on`), and drive it like a user through QMP (keyboard,
+pointer, screenshots) and a root shell on the serial port: login screen
+(user list, wrong password, image of the day, a fake greetd, demo mode,
+sleep, restart, shut down) and desktop (overview, search, app grid, dash,
+windows, workspaces, calendar, quick settings with audio, brightness,
+battery and Wi-Fi, system buttons, log out, the fallback without the
+splash-overview plugin). Hardware the VM lacks is faked in the guest
+(`tests/e2e/guest/`: nmcli, UPower, a backlight).
+
+    sudo python3 -B tests/e2e/run.py            # /dev/vda3, the image's own /boot kernel
+    sudo python3 -B tests/e2e/run.py -k wifi    # a subset (boot + login always run)
+    tests/e2e/coverage.sh                       # the same with line coverage (uses sudo)
+
+`coverage.sh` builds an instrumented `splash-shell` and the unit tests in the
+image's chroot (its own rustc and libraries), shares the binary into the VM
+over 9p, collects every process's profile and writes an llvm-cov report to
+`e2e-out/coverage/index.html` (needs `rustup component add llvm-tools`).
+Screenshots, the serial log and the guest journal land in `e2e-out/`.
+
+The image may stay mounted on the host: the harness checkpoints it first
+(fsfreeze) and the guest boots with `rootflags=noload fsck.mode=skip`.
+
+## Build
+
+    cargo build --release
+
+Needs gtk4, SplashAdwaita (the SplashOS libadwaita: the panel, quick
+settings, dash and app grid styles and the `AdwFeatureToggle` /
+`AdwWorkspaceIndicator` widgets come from it; `src/adwx.rs` binds the
+widgets, looked up at run time) and gtk4-layer-shell (C library, >= 1.0).
+Install SplashAdwaita into `.devdeps/` as well:
+
+    meson setup _build --prefix=$PWD/../SplashShell/.devdeps --libdir=lib \
+        -Dintrospection=disabled -Dvapi=false   # in SplashAdwaita
+    ninja -C _build install
+ Without a
+system gtk4-layer-shell, install it into the git-ignored `.devdeps/`:
+
+    meson setup build --prefix=$PWD/../SplashShell/.devdeps --libdir=lib \
+        -Dintrospection=false -Dvapi=false     # in the gtk4-layer-shell source
+    ninja -C build install
+    PKG_CONFIG_PATH=$PWD/.devdeps/lib/pkgconfig \
+    RUSTFLAGS="-C link-arg=-Wl,-rpath,$PWD/.devdeps/lib" cargo build --release
+
+## Not there yet
+
+Notifications, Bluetooth / power-profile / airplane-mode tiles, a lock
+screen (Wayfire `session-lock`), multi-monitor top bars, keyboard
+navigation inside the overview,
+screenshots/portals for wlroots, a polkit agent.

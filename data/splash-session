@@ -1,0 +1,38 @@
+#!/bin/sh
+# splash-session - start the SplashOS desktop (Wayfire + splash-shell).
+# Started by greetd for the user after the login screen (splash-shell --greeter).
+
+export XDG_CURRENT_DESKTOP=SplashOS
+export XDG_SESSION_DESKTOP=splashos
+export DESKTOP_SESSION=splashos
+export XDG_SESSION_TYPE=wayland
+export MOZ_ENABLE_WAYLAND=1
+export QT_QPA_PLATFORM=wayland
+export _JAVA_AWT_WM_NONREPARENTING=1
+
+# the systemd user bus (GLib would find it too; other toolkits may not)
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+fi
+
+# Flatpak apps in the app grid / dash
+data_dirs="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+for d in "$HOME/.local/share/flatpak/exports/share" /var/lib/flatpak/exports/share; do
+    case ":$data_dirs:" in *":$d:"*) ;; *) data_dirs="$d:$data_dirs" ;; esac
+done
+export XDG_DATA_DIRS="$data_dirs"
+
+# GTK renderer for this machine (cairo on software rendering)
+. /usr/share/splashos/render-env
+
+# login animation on the shell's first start
+export SPLASH_SHELL_INTRO=1
+
+config="${XDG_CONFIG_HOME:-$HOME/.config}/wayfire.ini"
+[ -f "$config" ] || config=/usr/share/splashos/wayfire.ini
+
+# Wayfire's log into the journal (greetd would discard it): journalctl -t
+# wayfire. splash-shell does not inherit it (Wayfire's autostart points
+# children at /dev/null); wayfire.ini starts it under systemd-cat, so it
+# logs as -t splash-shell.
+exec systemd-cat --identifier=wayfire -- wayfire -c "$config"

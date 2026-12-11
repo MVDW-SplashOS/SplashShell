@@ -1,0 +1,365 @@
+//! splash-shell - the SplashOS desktop shell on Wayfire.
+//!
+//! GNOME-style: a top bar (Activities, clock, system menu) and the
+//! Activities overview (search, the windows arranged by Wayfire's scale
+//! plugin, the dash, the app grid). Every surface is a libadwaita window on
+//! wlr-layer-shell. Wayfire is driven over its IPC socket.
+//!
+//! One instance per session: `splash-shell --overview` / `--apps` and the
+//! media keys (`--volume-up/-down/-mute`, `--brightness-up/-down`; Wayfire
+//! key bindings) forward to the running shell.
+//!
+//! The first start after login (SPLASH_SHELL_INTRO=1, set by
+//! splash-session) plays the login animation: the wallpaper zooms in out of
+//! black, the top bar slides down and the dash icons fly in from below the
+//! screen - the counterpart of the login screen zooming out.
+//!
+//! The login screen is part of the same binary: `splash-shell --greeter`
+//! (run by greetd in cage, see greeter/) and `splash-shell
+//! --update-wallpaper` (the image-of-the-day timer).
+
+mod adwx;
+mod apps;
+mod background;
+#[cfg(feature = "coverage")]
+mod coverage;
+mod framed;
+mod greeter;
+mod layout;
+mod logind;
+mod motion;
+mod osd;
+mod overview;
+mod quicksettings;
+mod system;
+mod topbar;
+mod wallpaper;
+mod wayfire;
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use motion::ease_out_cubic;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+const APP_ID: &str = "com.splashos.Shell";
+
+/// Unit tests that change the process environment (GREETD_SOCK, PATH, ...)
+/// hold this, so they do not race.
+#[cfg(test)]
+pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const CSS: &str = include_str!("style.css");
+
+/// The running shell. Like GNOME: a background on every monitor, the top
+/// bar, the overview and the on-screen display on the primary one (the
+/// first GDK lists). All of them follow monitors being plugged in, removed
+/// and resized.
+struct Shell {
+    overview: Rc<overview::Overview>,
+    quick: Rc<quicksettings::QuickSettings>,
+    bar: Rc<topbar::TopBar>,
+    osd: Rc<osd::Osd>,
+    backgrounds: Rc<background::Backgrounds>,
+    primary: RefCell<gdk::Monitor>,
+    /// monitors whose resizing we follow
+    watched: RefCell<Vec<glib::WeakRef<gdk::Monitor>>>,
+}
+
+impl Shell {
+    fn primary(&self) -> gdk::Monitor {
+        self.primary.borrow().clone()
+    }
+
+    /// Where the overview's workspace card goes on the primary: told to
+    /// the splash-overview plugin, or (fallback) the scale margin that
+    /// keeps scale's windows inside the card the background draws. Also
+    /// points workspace and overview calls at the primary's output.
+    fn apply_layout(&self) {
+        let primary = self.primary();
+        wayfire::set_output(primary.connector().as_deref());
+        let g = primary.geometry();
+        if self.overview.uses_plugin() {
+            wayfire::overview::set_layout(layout::card(g.width(), g.height()));
+        } else {
+            wayfire::set_options(serde_json::json!({
+                "scale/outer_margin": layout::scale_margin(g.width(), g.height()).to_string(),
+            }));
+        }
+    }
+
+    /// Monitors were plugged in or removed.
+    fn monitors_changed(self: &Rc<Self>) {
+        let monitors = monitors();
+        self.backgrounds.sync(&monitors, 1.0);
+        self.watch_geometry(&monitors);
+        let Some(first) = monitors.first() else { return };
+        if *first != self.primary() {
+            *self.primary.borrow_mut() = first.clone();
+            self.bar.set_monitor(first);
+            self.osd.set_monitor(first);
+            self.overview.set_monitor(first);
+        }
+        // the output ids change with the outputs
+        self.apply_layout();
+    }
+
+    /// Follow a resize (mode change) of the primary.
+    fn watch_geometry(self: &Rc<Self>, monitors: &[gdk::Monitor]) {
+        let mut watched = self.watched.borrow_mut();
+        watched.retain(|w| w.upgrade().is_some());
+        for monitor in monitors {
+            if watched.iter().any(|w| w.upgrade().as_ref() == Some(monitor)) {
+                continue;
+            }
+            let weak = Rc::downgrade(self);
+            monitor.connect_geometry_notify(move |m| {
+                let Some(shell) = weak.upgrade() else { return };
+                if *m == shell.primary() {
+                    shell.osd.set_monitor(m);
+                    shell.overview.set_monitor(m);
+                    shell.apply_layout();
+                }
+            });
+            watched.push(monitor.downgrade());
+        }
+    }
+}
+
+/// The monitors, in GDK's order: the first is the primary.
+fn monitors() -> Vec<gdk::Monitor> {
+    gdk::Display::default()
+        .map(|d| d.monitors().iter::<gdk::Monitor>().filter_map(Result::ok).collect())
+        .unwrap_or_default()
+}
+
+type Deferred = Box<dyn FnOnce()>;
+
+/// Longest the login animation waits for the wallpaper to decode.
+const INTRO_WALLPAPER_WAIT: Duration = Duration::from_millis(1500);
+
+thread_local! {
+    static SHELL: RefCell<Option<Rc<Shell>>> = const { RefCell::new(None) };
+}
+
+fn main() -> glib::ExitCode {
+    #[cfg(feature = "coverage")]
+    coverage::init();
+    match std::env::args().nth(1).as_deref() {
+        Some("--greeter") => return greeter::run(),
+        Some("--update-wallpaper") => return update_wallpaper(),
+        _ => {}
+    }
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    app.connect_command_line(|app, cmdline| {
+        let args: Vec<String> = cmdline
+            .arguments()
+            .iter()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        let started = SHELL.with(|s| s.borrow().is_some());
+        if !started {
+            start(app);
+        }
+        SHELL.with(|s| {
+            if let Some(shell) = s.borrow().as_ref() {
+                match args.get(1).map(String::as_str) {
+                    Some("--overview") => shell.overview.toggle(),
+                    Some("--apps") => shell.overview.toggle_apps(),
+                    // media keys (Wayfire [command] bindings)
+                    Some("--volume-up") => shell.quick.volume_up(),
+                    Some("--volume-down") => shell.quick.volume_down(),
+                    Some("--volume-mute") => shell.quick.volume_mute(),
+                    Some("--brightness-up") => shell.quick.brightness_up(),
+                    Some("--brightness-down") => shell.quick.brightness_down(),
+                    _ => {}
+                }
+            }
+        });
+        0
+    });
+    app.run()
+}
+
+/// `--update-wallpaper`: fetch Bing's image of the day into the cache.
+fn update_wallpaper() -> glib::ExitCode {
+    match wallpaper::update() {
+        Ok(()) => glib::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("splash-shell: wallpaper update failed: {e}");
+            glib::ExitCode::FAILURE
+        }
+    }
+}
+
+fn start(app: &adw::Application) {
+    // keep running without a regular window
+    std::mem::forget(app.hold());
+
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::PreferDark);
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(CSS);
+    let display = gdk::Display::default().expect("display");
+    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+    let monitors = monitors();
+    let Some(primary) = monitors.first().cloned() else {
+        eprintln!("splash-shell: no monitor");
+        return;
+    };
+    // before anything asks Wayfire about workspaces
+    wayfire::set_output(primary.connector().as_deref());
+
+    let intro = std::env::var("SPLASH_SHELL_INTRO").is_ok_and(|v| v == "1");
+    // apps started from the shell must not inherit it
+    std::env::remove_var("SPLASH_SHELL_INTRO");
+
+    let backgrounds = background::Backgrounds::new(app);
+    backgrounds.sync(&monitors, if intro { 0.0 } else { 1.0 });
+
+    let osd = osd::Osd::new(app, &primary);
+    let bar = Rc::new(topbar::new(app, &primary, osd.clone()));
+    if intro {
+        bar.window.set_opacity(0.0);
+    }
+    bar.window.present();
+
+    let overview = overview::Overview::new(app, &primary);
+    let shell = Rc::new(Shell {
+        overview: overview.clone(),
+        quick: bar.quick.clone(),
+        bar: bar.clone(),
+        osd,
+        backgrounds: backgrounds.clone(),
+        primary: RefCell::new(primary),
+        watched: RefCell::default(),
+    });
+    shell.apply_layout();
+    shell.watch_geometry(&monitors);
+    {
+        let weak = Rc::downgrade(&shell);
+        display.monitors().connect_items_changed(move |_, _, _, _| {
+            if let Some(shell) = weak.upgrade() {
+                shell.monitors_changed();
+            }
+        });
+    }
+    {
+        let ov = overview.clone();
+        bar.activities.connect_clicked(move |_| ov.toggle());
+    }
+    {
+        let ov = overview.clone();
+        bar.connect_scroll(move |delta| ov.switch_workspace_by(delta));
+    }
+    let plugin = overview.uses_plugin();
+
+    // overview open/close: the top bar goes transparent; without the plugin
+    // the primary's backdrop also turns into the workspace card (in step
+    // with scale's own animation)
+    {
+        let weak = Rc::downgrade(&shell);
+        let anim: Rc<RefCell<Option<adw::TimedAnimation>>> = Rc::default();
+        let progress = Rc::new(Cell::new(0.0f64));
+        overview.connect_open(move |open| {
+            let Some(shell) = weak.upgrade() else { return };
+            shell.bar.set_overview(open);
+            if plugin {
+                return;
+            }
+            let Some(wall) = shell.backgrounds.wall_for(&shell.primary()) else { return };
+            if let Some(a) = anim.borrow_mut().take() {
+                a.skip();
+            }
+            let (w, p) = (wall.clone(), progress.clone());
+            let target = adw::CallbackAnimationTarget::new(move |v| {
+                p.set(v);
+                w.set_overview(v);
+            });
+            let a = adw::TimedAnimation::new(&wall, progress.get(), if open { 1.0 } else { 0.0 }, 280, target);
+            a.set_easing(adw::Easing::EaseOutCubic);
+            a.play();
+            *anim.borrow_mut() = Some(a);
+        });
+    }
+    {
+        let weak = Rc::downgrade(&shell);
+        overview.connect_workspaces(move |ws| {
+            let Some(shell) = weak.upgrade() else { return };
+            shell.bar.set_workspaces(ws.current, ws.shown);
+            if !plugin {
+                if let Some(wall) = shell.backgrounds.wall_for(&shell.primary()) {
+                    wall.set_peeks(ws.current > 0, ws.current + 1 < ws.shown);
+                }
+            }
+        });
+    }
+    {
+        let ov = overview.clone();
+        wayfire::watch(
+            &[
+                "plugin-activation-state-changed",
+                "view-mapped",
+                "view-unmapped",
+                "view-app-id-changed",
+                "view-focused",
+                // keyboard switches (Super+PgUp/Dn) and windows moving: the
+                // overview handles these, but they were never subscribed,
+                // so its idea of the current workspace went stale
+                "wset-workspace-changed",
+                "view-workspace-changed",
+            ],
+            move |event| ov.on_event(&event),
+        );
+    }
+
+    // the login animation starts once the wallpaper is decoded (or after
+    // INTRO_WALLPAPER_WAIT), so the image does not pop in halfway
+    let intro_once: Rc<Cell<Option<Deferred>>> = Rc::default();
+    if intro {
+        let (backgrounds, bar, overview) = (backgrounds.clone(), bar.clone(), overview.clone());
+        intro_once.set(Some(Box::new(move || play_intro(&backgrounds.surfaces(), &bar, &overview))));
+        let i = intro_once.clone();
+        glib::timeout_add_local_once(INTRO_WALLPAPER_WAIT, move || {
+            if let Some(f) = i.take() {
+                f();
+            }
+        });
+    }
+    backgrounds.load(move || {
+        if let Some(f) = intro_once.take() {
+            f();
+        }
+    });
+
+    SHELL.with(|s| *s.borrow_mut() = Some(shell));
+}
+
+/// Login animation: wallpaper out of black with a zoom, top bar slides
+/// down, then the overview's dash icons fly in.
+fn play_intro(
+    backgrounds: &[(gtk::ApplicationWindow, background::Wallpaper)],
+    bar: &topbar::TopBar,
+    overview: &Rc<overview::Overview>,
+) {
+    let windows: Vec<(gtk::ApplicationWindow, background::Wallpaper)> = backgrounds.to_vec();
+    let bar_window = bar.window.clone();
+    let bar_motion = bar.motion.clone();
+    let target = adw::CallbackAnimationTarget::new(move |t| {
+        let e = ease_out_cubic(t);
+        for (window, wall) in &windows {
+            window.set_opacity(ease_out_cubic(t * 1.8));
+            wall.set_zoom(1.0 + 0.12 * (1.0 - e));
+        }
+        let b = ease_out_cubic((t - 0.35) / 0.5);
+        bar_window.set_opacity(b);
+        bar_motion.set(0.0, -34.0 * (1.0 - b as f32), 1.0, 1.0);
+    });
+    let anim = adw::TimedAnimation::new(&bar.window, 0.0, 1.0, 1400, target);
+    anim.set_easing(adw::Easing::Linear);
+    anim.play();
+    overview.intro(450);
+}

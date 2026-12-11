@@ -1,0 +1,11 @@
+# Shortly after boot, then every 3 hours (Bing changes its image daily).
+[Unit]
+Description=Refresh the login screen wallpaper
+
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=3h
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

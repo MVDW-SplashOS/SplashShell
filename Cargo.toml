@@ -1,0 +1,22 @@
+[package]
+name = "splash-shell"
+version = "0.1.0"
+edition = "2021"
+description = "SplashOS desktop shell and login screen: GNOME-style top bar, overview, dash and app grid on Wayfire, plus the greetd greeter"
+license = "GPL-2.0-or-later"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.9", features = ["v4_12"] }
+adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
+gtk4-layer-shell = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+# e2e coverage builds only (tests/e2e/coverage.sh): fixed profile path,
+# flush on SIGTERM/SIGHUP/SIGINT
+coverage = []
+
+[profile.release]
+lto = true
+strip = true

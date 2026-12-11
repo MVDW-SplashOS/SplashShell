@@ -1,0 +1,30 @@
+# /usr/share/splashos/render-env - sourced by splash-session and the
+# greeter's command (sh). Picks the GTK renderer for the machine.
+#
+# GL is right with a GPU (virgl in a VM) and with llvmpipe, Mesa's fast
+# LLVM-based CPU renderer. Without either, Mesa falls back to softpipe,
+# which is far slower than GTK's cairo renderer for GTK 4 UIs - then GTK
+# apps (and the shell/greeter) use cairo.
+
+
+splashos_virgl=0
+for d in /sys/bus/virtio/devices/*; do
+    # virtio device 16 = GPU; features bit 0 = VIRTIO_GPU_F_VIRGL
+    if [ "$(cat "$d/device" 2>/dev/null)" = "0x0010" ] &&
+       [ "$(cut -c1 "$d/features" 2>/dev/null)" = "1" ]; then
+        splashos_virgl=1
+    fi
+done
+# llvmpipe built into Mesa's gallium library?
+splashos_llvmpipe=0
+for lib in /usr/lib/libgallium-*.so; do
+    if [ -f "$lib" ] && grep -q -a -m1 llvmpipe "$lib"; then
+        splashos_llvmpipe=1
+    fi
+done
+
+if [ "$splashos_virgl" = 0 ] && [ "$splashos_llvmpipe" = 0 ] &&
+   [ -z "$GSK_RENDERER" ]; then
+    export GSK_RENDERER=cairo
+fi
+unset splashos_virgl splashos_llvmpipe d lib

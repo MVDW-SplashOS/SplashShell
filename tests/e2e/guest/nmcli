@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Fake nmcli for the e2e tests: the subset splash-shell uses, against a
+JSON state file, so the quick settings' Wi-Fi paths run without hardware.
+
+State: /run/fake-nm/state.json (created on first use, world-writable).
+`nmcli monitor` prints a line whenever the state changes.
+"""
+import json
+import os
+import sys
+import time
+
+STATE = "/run/fake-nm/state.json"
+DEFAULT = {
+    "wifi_hw": True,
+    "wifi_enabled": True,
+    "connecting": False,
+    "wired": False,
+    "active": "HomeNet",
+    "known": ["HomeNet"],
+    # ssid, signal, security; duplicates and a hidden network on purpose
+    "networks": [
+        ["HomeNet", 82, "WPA2"],
+        ["Cafe Free", 55, ""],
+        ["Cafe Free", 30, ""],
+        ["Neighbour:5G", 31, "WPA2 WPA3"],
+        ["", 70, "WPA2"],
+    ],
+    "password": "secret123",
+}
+
+
+def load():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        os.chmod(os.path.dirname(STATE), 0o777)
+        save(DEFAULT)
+        return dict(DEFAULT)
+
+
+def save(st):
+    tmp = STATE + f".{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(st, f)
+    os.chmod(tmp, 0o666)
+    os.replace(tmp, STATE)
+
+
+def esc(s):
+    return s.replace("\\", "\\\\").replace(":", "\\:")
+
+
+def main(argv):
+    st = load()
+    ask = "--ask" in argv
+    args = [a for a in argv if a not in ("-t", "--ask")]
+    # drop "-f FIELDS"
+    fields = None
+    if "-f" in args:
+        i = args.index("-f")
+        fields = args[i + 1]
+        del args[i:i + 2]
+
+    if args == ["monitor"]:
+        last = None
+        while True:
+            try:
+                m = os.stat(STATE).st_mtime_ns
+            except OSError:
+                m = None
+            if m != last:
+                if last is not None:
+                    print("wlan0: state changed", flush=True)
+                last = m
+            time.sleep(0.2)
+
+    if args == ["device"] and fields == "TYPE,STATE":
+        if st["wifi_hw"]:
+            state = ("connecting (configuring)" if st["connecting"]
+                     else "connected" if st["active"] and st["wifi_enabled"]
+                     else "unavailable" if not st["wifi_enabled"] else "disconnected")
+            print(f"wifi:{state}")
+        print(f"ethernet:{'connected' if st['wired'] else 'unavailable'}")
+        print("loopback:connected (externally)")
+        return 0
+
+    if args == ["general"] and fields == "WIFI":
+        print("enabled" if st["wifi_enabled"] else "disabled")
+        return 0
+
+    if args[:3] == ["device", "wifi", "list"]:
+        if not st["wifi_enabled"]:
+            return 0
+        for ssid, signal, sec in st["networks"]:
+            inuse = "*" if ssid and ssid == st["active"] and signal == max(
+                s for n, s, _ in st["networks"] if n == ssid) else " "
+            row = {"IN-USE": inuse, "SSID": esc(ssid), "SIGNAL": str(signal), "SECURITY": sec or "--"}
+            print(":".join(row[f] for f in fields.split(",")))
+        return 0
+
+    if args == ["connection", "show"] and fields == "NAME,TYPE":
+        for name in st["known"]:
+            print(f"{esc(name)}:802-11-wireless")
+        print("Wired connection 1:802-3-ethernet")
+        return 0
+
+    if args[:2] == ["radio", "wifi"]:
+        st["wifi_enabled"] = args[2] == "on"
+        if not st["wifi_enabled"]:
+            st["active"] = ""
+        save(st)
+        return 0
+
+    if args[:3] == ["connection", "up", "id"]:
+        if args[3] not in st["known"]:
+            print(f"Error: unknown connection '{args[3]}'.", file=sys.stderr)
+            return 10
+        st["active"] = args[3]
+        save(st)
+        return 0
+
+    if args[:3] == ["connection", "down", "id"]:
+        if st["active"] == args[3]:
+            st["active"] = ""
+            save(st)
+        return 0
+
+    if args[:3] == ["device", "wifi", "connect"]:
+        ssid = args[3]
+        net = next((n for n in st["networks"] if n[0] == ssid), None)
+        if net is None:
+            print(f"Error: No network with SSID '{ssid}' found.", file=sys.stderr)
+            return 10
+        if "password" in args[4:]:
+            # anyone could read it from /proc: the shell must use --ask
+            print("fake nmcli: password on the command line", file=sys.stderr)
+            return 2
+        if net[2] and ask:
+            # like nmcli's secret agent: prompt and read a line from stdin
+            # until it matches; end of input exits 1 without a message
+            while True:
+                print("Password (802-11-wireless-security.psk): ", end="", flush=True)
+                line = sys.stdin.readline()
+                if not line:
+                    return 1
+                if line.rstrip("\n") == st["password"]:
+                    break
+        elif net[2]:
+            print("Error: Connection activation failed: Secrets were required, but not provided.",
+                  file=sys.stderr)
+            return 4
+        st["active"] = ssid
+        if ssid not in st["known"]:
+            st["known"].append(ssid)
+        save(st)
+        return 0
+
+    print(f"fake nmcli: unsupported: {argv}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

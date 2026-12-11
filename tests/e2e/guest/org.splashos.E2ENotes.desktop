@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=E2E Notes
+Comment=Test app for the SplashOS e2e tests
+Exec=python3 /run/e2e/e2e-notes
+Icon=text-x-generic
+StartupWMClass=org.splashos.E2ENotes

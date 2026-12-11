@@ -1,0 +1,28 @@
+/* splash-shell: what is specific to the shell. The shared look - panel,
+ * panel buttons, workspace indicator, quick settings, feature toggles,
+ * on-screen display, pill search entry, dash, app grid - comes from
+ * SplashAdwaita, the SplashOS libadwaita (src/stylesheet/widgets/
+ * _splashos.scss there). */
+
+window.background-window { background-color: black; }
+window.topbar-window,
+window.overview-window,
+window.osd-window { background: none; }
+
+.qs-battery { padding-left: 6px; font-weight: 600; }
+
+/* ---- overview ---------------------------------------------------------- */
+.overview-backdrop { transition: background-color 200ms ease; }
+.overview-backdrop.dimmed { background-color: alpha(#0d1424, 0.97); } /* = OVERVIEW_BG, splash-overview/background */
+
+.show-apps image { -gtk-icon-size: 32px; }
+
+/* neighbour workspace cards (the card itself is drawn by the background) */
+button.peek {
+  background: none;
+  border: none;
+  box-shadow: none;
+  border-radius: 20px;
+  padding: 0;
+}
+button.peek:hover { background-color: alpha(white, 0.06); }

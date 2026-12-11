@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Fake UPower for the e2e tests: owns org.freedesktop.UPower on the system
+bus (run as root, after stopping the real upowerd) and exports the display
+device as a laptop battery. The tests change it by writing
+/run/fake-upower/state.json ({"Percentage": .., "State": .., ...}); every
+change is announced with PropertiesChanged, like upowerd does.
+"""
+import json
+import os
+
+from gi.repository import Gio, GLib
+
+STATE = "/run/fake-upower/state.json"
+PATH = "/org/freedesktop/UPower/devices/DisplayDevice"
+XML = """
+<node>
+  <interface name="org.freedesktop.UPower.Device">
+    <property name="Type" type="u" access="read"/>
+    <property name="IsPresent" type="b" access="read"/>
+    <property name="Percentage" type="d" access="read"/>
+    <property name="State" type="u" access="read"/>
+    <property name="IconName" type="s" access="read"/>
+  </interface>
+</node>
+"""
+TYPES = {"Type": "u", "IsPresent": "b", "Percentage": "d", "State": "u", "IconName": "s"}
+props = {"Type": 2, "IsPresent": True, "Percentage": 64.0, "State": 2,
+         "IconName": "battery-good-symbolic"}
+
+os.makedirs(os.path.dirname(STATE), exist_ok=True)
+os.chmod(os.path.dirname(STATE), 0o777)
+with open(STATE, "w") as f:
+    json.dump(props, f)
+
+bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+
+
+def get_property(conn, sender, path, iface, name):
+    return GLib.Variant(TYPES[name], props[name])
+
+
+bus.register_object(PATH, info, None, get_property, None)
+
+
+def reload(*_):
+    try:
+        with open(STATE) as f:
+            new = json.load(f)
+    except (OSError, ValueError):
+        return
+    changed = {k: GLib.Variant(TYPES[k], v) for k, v in new.items() if k in TYPES and props.get(k) != v}
+    if not changed:
+        return
+    props.update({k: new[k] for k in changed})
+    bus.emit_signal(None, PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                    GLib.Variant("(sa{sv}as)", ("org.freedesktop.UPower.Device", changed, [])))
+
+
+monitor = Gio.File.new_for_path(STATE).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+monitor.connect("changed", reload)
+
+loop = GLib.MainLoop()
+Gio.bus_own_name_on_connection(bus, "org.freedesktop.UPower", Gio.BusNameOwnerFlags.REPLACE,
+                               lambda *a: print("fake upower: ready", flush=True),
+                               lambda *a: (print("fake upower: name lost", flush=True), loop.quit()))
+loop.run()

@@ -1,0 +1,221 @@
+//! Wayfire IPC (ipc + ipc-rules plugins): a native-endian u32 length and a
+//! JSON body {"method", "data"} over the socket in $WAYFIRE_SOCKET.
+//!
+//! Calls are made on a short-lived connection from the UI thread (they
+//! answer immediately; a timeout keeps a stuck compositor from freezing
+//! the shell). Events come in on a second connection read by a background
+//! thread and are handed to the main loop.
+
+use crate::framed::{recv, send};
+use serde_json::{json, Value};
+use std::cell::{Cell, RefCell};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+/// Longest a call may block the UI thread.
+const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn socket() -> Option<UnixStream> {
+    UnixStream::connect(std::env::var("WAYFIRE_SOCKET").ok()?).ok()
+}
+
+/// Call an IPC method; None when Wayfire is not reachable or does not
+/// answer in time.
+pub fn call(method: &str, data: Value) -> Option<Value> {
+    let mut sock = socket()?;
+    sock.set_read_timeout(Some(CALL_TIMEOUT)).ok()?;
+    sock.set_write_timeout(Some(CALL_TIMEOUT)).ok()?;
+    send(&mut sock, &json!({ "method": method, "data": data })).ok()?;
+    let reply: Value = recv(&mut sock).ok()?;
+    if reply.get("result").and_then(|r| r.as_str()) == Some("error") {
+        eprintln!("splash-shell: wayfire {method}: {reply}");
+    }
+    Some(reply)
+}
+
+// ---- the shell's output ---------------------------------------------------------
+
+thread_local! {
+    /// The Wayfire output the top bar and the overview are on.
+    static OUTPUT: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// Make the output called `connector` (a GDK monitor's connector, which
+/// is Wayfire's output name) the one workspace and overview calls act on.
+/// Unknown: they act on the focused output.
+pub fn set_output(connector: Option<&str>) {
+    let id = connector.and_then(|name| {
+        let Some(Value::Array(outputs)) = call("window-rules/list-outputs", json!({})) else {
+            return None;
+        };
+        outputs.iter().find(|o| o["name"] == name).and_then(|o| o["id"].as_u64())
+    });
+    if id.is_none() {
+        eprintln!("splash-shell: no Wayfire output {connector:?}, using the focused one");
+    }
+    OUTPUT.with(|o| o.set(id));
+}
+
+pub fn output() -> Option<u64> {
+    OUTPUT.with(Cell::get)
+}
+
+/// `data` plus "output-id" when the shell's output is known.
+fn on_output(mut data: Value) -> Value {
+    if let (Some(id), Some(map)) = (output(), data.as_object_mut()) {
+        map.insert("output-id".into(), id.into());
+    }
+    data
+}
+
+/// A mapped toplevel window.
+#[derive(Clone, Debug)]
+pub struct View {
+    pub id: u64,
+    pub app_id: String,
+    pub output_id: Option<u64>,
+    /// horizontal centre relative to the current workspace of its output (px)
+    pub center_x: f64,
+}
+
+pub fn list_views() -> Vec<View> {
+    let Some(Value::Array(views)) = call("window-rules/list-views", json!({})) else {
+        return Vec::new();
+    };
+    views
+        .iter()
+        .filter(|v| v["role"] == "toplevel" && v["mapped"] == true)
+        .filter_map(|v| {
+            Some(View {
+                id: v["id"].as_u64()?,
+                app_id: v["app-id"].as_str().unwrap_or("").to_string(),
+                output_id: v["output-id"].as_u64(),
+                center_x: v["geometry"]["x"].as_f64().unwrap_or(0.0)
+                    + v["geometry"]["width"].as_f64().unwrap_or(0.0) / 2.0,
+            })
+        })
+        .collect()
+}
+
+pub fn focus_view(id: u64) {
+    call("window-rules/focus-view", json!({ "id": id }));
+}
+
+/// The workspace grid of the shell's output (or the focused one).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Workspaces {
+    pub output_id: u64,
+    pub current: i64,
+    pub count: i64,
+    pub output_width: f64,
+}
+
+pub fn workspaces() -> Option<Workspaces> {
+    let out = match output() {
+        Some(id) => call("window-rules/output-info", json!({ "id": id }))?,
+        None => call("window-rules/get-focused-output", json!({}))?,
+    };
+    let info = if out["info"].is_object() { &out["info"] } else { &out };
+    Some(Workspaces {
+        output_id: info["id"].as_u64()?,
+        current: info["workspace"]["x"].as_i64().unwrap_or(0),
+        count: info["workspace"]["grid_width"].as_i64().unwrap_or(1),
+        output_width: info["geometry"]["width"].as_f64().unwrap_or(1.0),
+    })
+}
+
+pub fn set_workspace(ws: &Workspaces, x: i64) {
+    call(
+        "vswitch/set-workspace",
+        json!({ "x": x, "y": 0, "output-id": ws.output_id }),
+    );
+}
+
+/// The splash-overview plugin (GNOME-style overview, dynamic workspaces).
+pub mod overview {
+    use super::*;
+
+    /// Is the plugin loaded? (Without it the shell falls back to scale.)
+    pub fn available() -> bool {
+        call("splash-overview/info", json!({}))
+            .is_some_and(|r| r["result"].as_str() == Some("ok"))
+    }
+
+    pub fn open() {
+        call("splash-overview/open", on_output(json!({})));
+    }
+
+    pub fn close() {
+        call("splash-overview/close", on_output(json!({})));
+    }
+
+    /// What splash-overview/info reports for the focused output.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Info {
+        /// open (and not closing)
+        pub active: bool,
+        pub current: i64,
+        pub count: i64,
+    }
+
+    pub fn info() -> Option<Info> {
+        let r = call("splash-overview/info", on_output(json!({})))?;
+        Some(Info {
+            active: r["active"].as_bool()?,
+            current: r["current"].as_i64()?,
+            count: r["count"].as_i64()?,
+        })
+    }
+
+    pub fn set_layout(card: crate::layout::Rect) {
+        call(
+            "splash-overview/set-layout",
+            json!({
+                "x": card.x.round() as i64, "y": card.y.round() as i64,
+                "width": card.w.round() as i64, "height": card.h.round() as i64,
+                "gap": crate::layout::CARD_GAP as i64,
+                "radius": crate::layout::CARD_RADIUS as i64,
+            }),
+        );
+    }
+}
+
+pub fn set_options(options: Value) {
+    call("wayfire/set-config-options", options);
+}
+
+pub fn toggle_scale() {
+    call("scale/toggle", json!({}));
+}
+
+type Handler = Box<dyn Fn(Value)>;
+
+thread_local! {
+    static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
+}
+
+/// Deliver the given Wayfire events to `handler` on the main loop.
+pub fn watch(events: &[&str], handler: impl Fn(Value) + 'static) {
+    // one watcher per process: the shell's
+    let first = HANDLER.with(|h| h.borrow_mut().replace(Box::new(handler)).is_none());
+    assert!(first, "wayfire::watch called twice");
+    let events: Vec<String> = events.iter().map(|s| s.to_string()).collect();
+    std::thread::spawn(move || loop {
+        if let Some(mut sock) = socket() {
+            let watch = json!({ "method": "window-rules/events/watch", "data": { "events": events } });
+            if send(&mut sock, &watch).is_ok() && recv::<Value>(&mut sock).is_ok() {
+                while let Ok(event) = recv::<Value>(&mut sock) {
+                    gtk::glib::MainContext::default().invoke(move || {
+                        HANDLER.with(|h| {
+                            if let Some(h) = h.borrow().as_ref() {
+                                h(event);
+                            }
+                        });
+                    });
+                }
+            }
+        }
+        // Wayfire not up yet, or the connection dropped: try again.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    });
+}
