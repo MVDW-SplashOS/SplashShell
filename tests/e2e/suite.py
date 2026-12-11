@@ -40,10 +40,9 @@ QS_WIFI_TILE, QS_WIFI_MORE = (1050, 239), (1238, 239)
 # quick settings (Wi-Fi page): HomeNet, Cafe Free, Neighbour:5G
 WIFI_BACK, WIFI_SWITCH = (942, 76), (1242, 76)
 WIFI_ROWS = {"HomeNet": (1050, 130), "Cafe Free": (1050, 185), "Neighbour:5G": (1050, 240)}
-# overview: four favorites + the app grid button, centered
+# overview: two favorites (Ghostty, Settings) + the app grid button, centered
 SEARCH = (640, 68)
-DASH = {"Files": (488, 741), "Console": (564, 741), "Software": (640, 741), "Settings": (716, 741),
-        "Apps": (792, 741)}
+DASH = {"Ghostty": (564, 741), "Settings": (640, 741), "Apps": (716, 741)}
 
 # ---------------------------------------------------------------------------
 # guest helpers, installed into the serial shell once it is up. $SU is the
@@ -535,21 +534,21 @@ class Suite:
         self.qmp.keys("esc")  # search page -> windows page
         time.sleep(0.8)
         assert self.overview_active()
-        self.qmp.type_text("cons\n")
-        view = self.wait_view("console")
+        self.qmp.type_text("ghost\n")
+        view = self.wait_view("ghostty")
         wait_for(lambda: not self.overview_active(), 10, 0.5, "launching to close the overview")
         self.stable_screen(20)
-        self.shot("console-from-search")
-        self.facts["console"] = view
+        self.shot("ghostty-from-search")
+        self.facts["ghostty"] = view
 
     def test_dash_and_running_apps(self):
         """Running favorite: click focuses it. Other running app: after a separator."""
         self._need_desktop()
-        console = self.facts.get("console") or self.wait_view("console")
+        terminal = self.facts.get("ghostty") or self.wait_view("ghostty")
         self.ensure_overview(True)
-        self.shot("dash-console-running")
-        self.click(DASH["Console"], 1.0)
-        wait_for(lambda: not self.overview_active(), 10, 0.5, "the dash to focus Console")
+        self.shot("dash-ghostty-running")
+        self.click(DASH["Ghostty"], 1.0)
+        wait_for(lambda: not self.overview_active(), 10, 0.5, "the dash to focus Ghostty")
         # a non-favorite app (fixture): after a separator in the dash
         self.ensure_overview(True)
         self.qmp.type_text("e2e notes\n")
@@ -559,31 +558,31 @@ class Suite:
         self.shot("dash-with-separator")
         self.ensure_overview(False)
         self.close_view(notes)
-        self.close_view(console)
+        self.close_view(terminal)
         # a favorite that is not running: the dash launches it
         self.ensure_overview(True)
-        self.click(DASH["Files"], 1.0)
-        files = self.wait_view("nautilus")
+        self.click(DASH["Settings"], 1.0)
+        settings = self.wait_view("splashos.settings")
         self.stable_screen(30)
-        self.shot("files")
-        self.close_view(files)
+        self.shot("settings")
+        self.close_view(settings)
 
     def test_terminal_shortcut(self):
-        """Ctrl+Alt+T opens Console, also from inside the overview; Super+Q closes it."""
+        """Ctrl+Alt+T opens Ghostty, also from inside the overview; Super+Q closes it."""
         self._need_desktop()
         self.ensure_overview(True)
         before = {v["id"] for v in self.views()}
         self.qmp.keys("ctrl", "alt", "t")
         new = wait_for(lambda: [v for v in self.views() if v["id"] not in before], 45, 1,
-                       "a Console window (the binding must work in the overview)")
+                       "a Ghostty window (the binding must work in the overview)")
         view = new[0]
-        assert "console" in view.get("app-id", "").lower(), view.get("app-id")
+        assert "ghostty" in view.get("app-id", "").lower(), view.get("app-id")
         self.ensure_overview(False)
         self.wfipc("window-rules/focus-view", {"id": view["id"]})
         time.sleep(0.5)
         self.qmp.keys("meta_l", "q")
         wait_for(lambda: view["id"] not in {v["id"] for v in self.views()}, 20, 0.5,
-                 "Super+Q to close Console")
+                 "Super+Q to close Ghostty")
 
     def test_workspaces(self):
         """A window on a second workspace: dots in the bar, scrolling switches.
@@ -595,11 +594,11 @@ class Suite:
         self._need_desktop()
         self.ensure_overview(False)
         self.qmp.keys("ctrl", "alt", "t")
-        first = self.wait_view("console")
+        first = self.wait_view("ghostty")
         time.sleep(1.0)
         self.qmp.keys("ctrl", "alt", "t")
-        second = wait_for(lambda: next((v for v in self.views() if "console" in v.get("app-id", "").lower()
-                                        and v["id"] != first["id"]), None), 45, 1, "a second Console")
+        second = wait_for(lambda: next((v for v in self.views() if "ghostty" in v.get("app-id", "").lower()
+                                        and v["id"] != first["id"]), None), 45, 1, "a second Ghostty")
         time.sleep(1.0)
         self.wfipc("window-rules/focus-view", {"id": second["id"]})
         self.qmp.keys("meta_l", "shift", "pgdn")  # move it one workspace right
@@ -782,7 +781,7 @@ class Suite:
         self.click(QS_SETTINGS, 1.0)
         # the shell's part is launching it (its window can take long or never
         # come up under software rendering)
-        settings = "'splash-settings|gnome-control-center'"
+        settings = "'splash-settings'"
         wait_for(lambda: self.sh.ok(f"pgrep -u $SU -f {settings} >/dev/null"), 30, 1,
                  "Settings to start")
         time.sleep(3)
@@ -882,11 +881,11 @@ class Suite:
         self.shot("guest2-desktop")
         # a window on workspace 1 and one on workspace 2
         self.qmp.keys("ctrl", "alt", "t")
-        first = self.wait_view("console")
+        first = self.wait_view("ghostty")
         time.sleep(1.0)
         self.qmp.keys("ctrl", "alt", "t")
-        second = wait_for(lambda: next((v for v in self.views() if "console" in v.get("app-id", "").lower()
-                                        and v["id"] != first["id"]), None), 45, 1, "a second Console")
+        second = wait_for(lambda: next((v for v in self.views() if "ghostty" in v.get("app-id", "").lower()
+                                        and v["id"] != first["id"]), None), 45, 1, "a second Ghostty")
         time.sleep(1.0)
         self.wfipc("window-rules/focus-view", {"id": second["id"]})
         self.qmp.keys("meta_l", "shift", "pgdn")

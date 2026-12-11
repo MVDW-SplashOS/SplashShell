@@ -5,15 +5,13 @@ use gtk::prelude::*;
 
 /// Default dash favorites, each the first installed of its alternatives
 /// (a slot with none installed is left out).
-const FAVORITES: &[&[&str]] = &[
-    &["org.gnome.Nautilus.desktop"],
-    &["org.gnome.Console.desktop"],
-    &["org.gnome.Software.desktop"],
-    SETTINGS,
-];
+const FAVORITES: &[&[&str]] = &[&[TERMINAL], SETTINGS];
 
-/// SplashOS Settings (updates, appearance, ...); GNOME's as a fallback.
-const SETTINGS: &[&str] = &["com.splashos.Settings.desktop", "org.gnome.Settings.desktop"];
+/// Ghostty, the SplashOS terminal.
+const TERMINAL: &str = "com.mitchellh.ghostty.desktop";
+
+/// SplashOS Settings (updates, appearance, ...).
+const SETTINGS: &[&str] = &["com.splashos.Settings.desktop"];
 
 fn first_installed(ids: &[&str]) -> Option<gio::DesktopAppInfo> {
     ids.iter().find_map(|id| gio::DesktopAppInfo::new(id))
@@ -118,39 +116,39 @@ mod tests {
         let apps = root.join("applications");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&apps).unwrap();
-        desktop(&apps, "org.gnome.Console", "Name=Console\nKeywords=terminal;shell;\nStartupWMClass=kgx");
-        desktop(&apps, "org.example.Editor", "Name=Text Editor\nComment=Write console notes");
-        desktop(&apps, "org.example.Consolation", "Name=Consolation Prize");
-        desktop(&apps, "org.example.Hidden", "Name=Console Hidden\nNoDisplay=true");
-        desktop(&apps, "org.gnome.Settings", "Name=GNOME Settings\nNoDisplay=true");
+        desktop(&apps, "com.mitchellh.ghostty", "Name=Ghostty\nKeywords=terminal;tty;pty;\nStartupWMClass=com.mitchellh.ghostty");
+        desktop(&apps, "org.example.Editor", "Name=Text Editor\nComment=Write ghostly notes");
+        desktop(&apps, "org.example.Ghosts", "Name=Ghosts Prize");
+        desktop(&apps, "org.example.Hidden", "Name=Ghostty Hidden\nNoDisplay=true");
+        desktop(&apps, "com.splashos.Settings", "Name=Settings\nNoDisplay=true");
         std::env::set_var("XDG_DATA_DIRS", &root);
         std::env::set_var("XDG_DATA_HOME", root.join("home"));
 
         let names = |v: Vec<gio::AppInfo>| v.iter().map(|a| a.display_name().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(all()), ["Consolation Prize", "Console", "Text Editor"]);
+        assert_eq!(names(all()), ["Ghosts Prize", "Ghostty", "Text Editor"]);
         // prefix > substring > id/keywords/description, then by name
-        assert_eq!(names(search("cons")), ["Consolation Prize", "Console", "Text Editor"]);
-        assert_eq!(names(search("sole")), ["Console", "Text Editor"]);
-        assert_eq!(names(search("terminal")), ["Console"]);
-        assert_eq!(names(search("example")), ["Consolation Prize", "Text Editor"]);
+        assert_eq!(names(search("ghost")), ["Ghosts Prize", "Ghostty", "Text Editor"]);
+        assert_eq!(names(search("host")), ["Ghosts Prize", "Ghostty", "Text Editor"]);
+        assert_eq!(names(search("terminal")), ["Ghostty"]);
+        assert_eq!(names(search("example")), ["Ghosts Prize", "Text Editor"]);
         assert!(search("  ").is_empty());
         assert!(search("zzz").is_empty());
 
-        // GNOME's Settings stands in while SplashOS Settings is missing
+        // the terminal, then Settings (hidden from the grid, still a favorite)
         let favs = favorites();
-        assert_eq!(names(favs.iter().map(|a| a.clone().upcast()).collect()), ["Console", "GNOME Settings"]);
-        assert_eq!(settings().unwrap().display_name(), "GNOME Settings");
+        assert_eq!(names(favs.iter().map(|a| a.clone().upcast()).collect()), ["Ghostty", "Settings"]);
+        assert_eq!(settings().unwrap().display_name(), "Settings");
         // the first installed alternative wins
-        let pick = first_installed(&["org.example.Missing.desktop", "org.example.Editor.desktop", "org.gnome.Console.desktop"]);
+        let pick = first_installed(&["org.example.Missing.desktop", "org.example.Editor.desktop", "com.mitchellh.ghostty.desktop"]);
         assert_eq!(pick.unwrap().display_name(), "Text Editor");
         assert!(first_installed(&["org.example.Missing.desktop"]).is_none());
-        let console: gio::AppInfo = favs[0].clone().upcast();
-        assert!(matches(&console, "org.gnome.Console"));
-        assert!(matches(&console, "KGX"), "StartupWMClass");
-        assert!(!matches(&console, "firefox"));
-        assert!(!matches(&console, ""));
+        let terminal: gio::AppInfo = favs[0].clone().upcast();
+        assert!(matches(&terminal, "com.mitchellh.ghostty"));
+        assert!(matches(&terminal, "COM.MITCHELLH.GHOSTTY"), "StartupWMClass, any case");
+        assert!(!matches(&terminal, "firefox"));
+        assert!(!matches(&terminal, ""));
         let editor = all().into_iter().find(|a| a.display_name() == "Text Editor").unwrap();
-        assert!(!matches(&editor, "kgx"), "no StartupWMClass");
+        assert!(!matches(&editor, "com.mitchellh.ghostty"), "no StartupWMClass");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

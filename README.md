@@ -26,7 +26,8 @@ like GNOME. The same binary is also the login screen
   field, the current workspace as a rounded card on a dark backdrop with
   its windows arranged inside by Wayfire's `scale` plugin, the
   neighbouring workspaces peeking in from the sides (click to switch), and
-  the dash: favorites | running apps | app grid. `Super+A` / the grid
+  the dash: favorites (Ghostty, Settings) | running apps | app grid.
+  `Ctrl+Alt+T` opens Ghostty. `Super+A` / the grid
   button: all apps (refreshed when apps are installed or removed). Typing
   searches the apps; Enter launches the first.
 - **Workspaces** - a row of 4 in Wayfire; the shell shows the used ones
@@ -106,7 +107,7 @@ between.
 | cage | kiosk Wayland compositor for the greeter |
 | `splash-shell --greeter` | user + password, then asks greetd to start `splash-session` |
 
-greetd config (`/etc/greetd/config.toml`, written by the desktop-gnome
+greetd config (`/etc/greetd/config.toml`, written by the desktop-splash
 edition, simplified):
 
 ```toml

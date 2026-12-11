@@ -49,7 +49,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev \
-              libgtk4-layer-shell-dev
+              meson ninja-build libwayland-dev wayland-protocols
+
+      # Ubuntu 24.04 has no libgtk4-layer-shell-dev (it starts in 24.10):
+      # build the version the image ships (BuildScripts gtk4_layer_shell).
+      - name: Build gtk4-layer-shell 1.3.0 (verification build)
+        run: |
+          curl -fsSL https://github.com/wmww/gtk4-layer-shell/archive/refs/tags/v1.3.0.tar.gz | tar xz
+          cd gtk4-layer-shell-1.3.0
+          meson setup build --prefix=/usr --buildtype=release \
+              -Dexamples=false -Ddocs=false -Dtests=false \
+              -Dintrospection=false -Dvapi=false
+          ninja -C build
+          sudo ninja -C build install
+          sudo ldconfig
 
       - name: Set up the rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -96,7 +109,7 @@ jobs:
           files: ${{ steps.package.outputs.tarball }}
 
       # ---- auto deploy: repack + push to syspkg (same as BuildScripts) ----
-      # SourceStream fetches the release asset through the desktop-gnome
+      # SourceStream fetches the release asset through the desktop-splash
       # edition's upstream-sources.yml entry, repacks it with the BuildScripts
       # manifest/build script and SFTPs it to source-packages/ on the syspkg
       # origin. The edition config MUST list splash_shell at the same
@@ -117,13 +130,13 @@ jobs:
         # BuildScripts deploy workflow).
         run: pip install --require-hashes '--only-binary=:all:' -r SourceStream/requirements-lock.txt
 
-      - name: Point SourceStream at the desktop-gnome edition
+      - name: Point SourceStream at the desktop-splash edition
         working-directory: SourceStream
         run: |
           # The package must be listed in the edition SourceStream fetches
-          # (packageQueue looks the version up there); desktop-gnome carries
+          # (packageQueue looks the version up there); desktop-splash carries
           # splash_shell.
-          sed -i 's/^edition: "molecule"/edition: "desktop-gnome"/' config.yml
+          sed -i 's/^edition: "molecule"/edition: "desktop-splash"/' config.yml
           grep '^edition:' config.yml
 
       - name: Write SFTP private key
@@ -195,7 +208,7 @@ jobs:
       - name: Repack and push to syspkg
         working-directory: SourceStream
         run: |
-          # Fetches the just-published pre-release asset via the desktop-gnome
+          # Fetches the just-published pre-release asset via the desktop-splash
           # edition's upstream-sources.yml entry, repacks it with the
           # BuildScripts manifest/build script and SFTPs it to
           # source-packages/splash_shell/ on the syspkg origin.
