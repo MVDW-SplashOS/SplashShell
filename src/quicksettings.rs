@@ -1,11 +1,18 @@
 //! Quick settings, GNOME 47 style: the status icons in the top bar
 //! (network, volume, battery) and their menu - battery level and the
 //! system buttons, volume and brightness sliders, the Wi-Fi tile with its
-//! network list (connect, password, disconnect). The media keys
+//! network list (connect, password, disconnect), what is playing, Do Not
+//! Disturb, the microphone and the sound page with the volume of every app.
+//! What is there and in which order is up to the user (qslayout.rs). The media keys
 //! (splash-shell --volume-up ...) also land here and show the OSD.
 
 use crate::adwx::FeatureToggle;
+use crate::media::Media;
+use crate::mixer::{self, Mixer};
+use crate::notify::Notifications;
 use crate::osd::Osd;
+use crate::qslayout::{Editor, Layout, MENU};
+use crate::tray::Tray;
 use crate::system::{self, Backlight, Battery, NetState, Network, Power, Volume};
 use gtk::glib;
 use adw::prelude::*;
@@ -19,17 +26,31 @@ pub struct QuickSettings {
     pub button: gtk::MenuButton,
     popover: gtk::Popover,
     stack: gtk::Stack,
+    main: gtk::Box,
+    /// what is on the main page, by the names of qslayout
+    slots: Vec<(&'static str, gtk::Box)>,
+    editor: Rc<Editor>,
+    mixer: Rc<Mixer>,
+    _media: Rc<Media>,
+    notes: Rc<Notifications>,
+    /// where the notifications are when they are not here
+    notes_home: gtk::Box,
+    /// next to the button in the bar
+    pub tray: Rc<Tray>,
     osd: Rc<Osd>,
     // bar icons
     net_icon: gtk::Image,
     vol_icon: gtk::Image,
     bat_icon: gtk::Image,
+    mic_icon: gtk::Image,
     // main page
     bat_box: gtk::Box,
     bat_page_icon: gtk::Image,
     bat_label: gtk::Label,
     vol_button: gtk::Button,
     vol_scale: gtk::Scale,
+    mic_button: gtk::Button,
+    mic_scale: gtk::Scale,
     bright_scale: gtk::Scale,
     wifi_tile: FeatureToggle,
     // Wi-Fi page
@@ -41,6 +62,10 @@ pub struct QuickSettings {
     wifi_status: gtk::Label,
     // state
     volume: Cell<Option<Volume>>,
+    microphone: Cell<Option<Volume>>,
+    /// an app listens to the microphone
+    recording: Cell<bool>,
+    has_battery: Cell<bool>,
     net: RefCell<NetState>,
     backlight: Option<Backlight>,
     pending_ssid: RefCell<Option<String>>,
@@ -67,13 +92,16 @@ fn slider() -> gtk::Scale {
 impl QuickSettings {
 
     /// `system_action`: settings / logout / reboot / poweroff.
-    pub fn new(osd: Rc<Osd>, system_action: impl Fn(&str) + Clone + 'static) -> Rc<QuickSettings> {
+    pub fn new(osd: Rc<Osd>, notes: &Rc<Notifications>, notes_home: &gtk::Box, system_action: impl Fn(&str) + Clone + 'static) -> Rc<QuickSettings> {
         // ---- bar icons ------------------------------------------------------
         let net_icon = gtk::Image::from_icon_name("network-wired-disconnected-symbolic");
         let vol_icon = gtk::Image::from_icon_name("audio-volume-high-symbolic");
         let bat_icon = gtk::Image::from_icon_name("battery-missing-symbolic");
         bat_icon.set_visible(false);
+        // as everywhere: somebody may be listening
+        let mic_icon = gtk::Image::builder().icon_name("audio-input-microphone-symbolic").visible(false).css_classes(["recording"]).build();
         let status = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+        status.append(&mic_icon);
         status.append(&net_icon);
         status.append(&vol_icon);
         status.append(&bat_icon);
@@ -92,6 +120,9 @@ impl QuickSettings {
         bat_box.set_visible(false);
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let edit = icon_button("document-edit-symbolic", "Edit");
+        edit.add_css_class("circular");
+        header.append(&edit);
         header.append(&bat_box);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
@@ -120,6 +151,19 @@ impl QuickSettings {
         vol_row.add_css_class("slider-row");
         vol_row.append(&vol_button);
         vol_row.append(&vol_scale);
+        let sound = icon_button("go-next-symbolic", "Sound Devices and Apps");
+        sound.add_css_class("flat");
+        sound.add_css_class("circular");
+        vol_row.append(&sound);
+
+        let mic_button = icon_button("audio-input-microphone-symbolic", "Mute the Microphone");
+        mic_button.add_css_class("flat");
+        mic_button.add_css_class("circular");
+        let mic_scale = slider();
+        let mic_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        mic_row.add_css_class("slider-row");
+        mic_row.append(&mic_button);
+        mic_row.append(&mic_scale);
 
         let bright_icon = gtk::Image::from_icon_name("display-brightness-symbolic");
         let bright_scale = slider();
@@ -138,9 +182,28 @@ impl QuickSettings {
         let main = gtk::Box::new(gtk::Orientation::Vertical, 12);
         main.add_css_class("quick-settings");
         main.append(&header);
-        main.append(&vol_row);
-        main.append(&bright_row);
-        main.append(&wifi_tile);
+        let dnd_tile = FeatureToggle::new("Do Not Disturb", false);
+        dnd_tile.set_icon_name("notifications-disabled-symbolic");
+        let media = Media::new();
+        let notes_here = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let slots: Vec<(&'static str, gtk::Box)> = MENU
+            .iter()
+            .map(|k| {
+                let slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                let child: &gtk::Widget = match k.0 {
+                    "media" => media.widget.upcast_ref(),
+                    "volume" => vol_row.upcast_ref(),
+                    "microphone" => mic_row.upcast_ref(),
+                    "brightness" => bright_row.upcast_ref(),
+                    "wifi" => wifi_tile.upcast_ref(),
+                    "do-not-disturb" => dnd_tile.upcast_ref(),
+                    _ => notes_here.upcast_ref(),
+                };
+                slot.append(child);
+                main.append(&slot);
+                (k.0, slot)
+            })
+            .collect();
 
         // ---- Wi-Fi page -----------------------------------------------------
         let back = icon_button("go-previous-symbolic", "Back");
@@ -202,6 +265,9 @@ impl QuickSettings {
         stack.set_interpolate_size(true);
         stack.add_named(&main, Some("main"));
         stack.add_named(&wifi_page, Some("wifi"));
+        let (mixer, editor) = (Mixer::new(), Editor::new());
+        stack.add_named(&mixer.page, Some("sound"));
+        stack.add_named(&editor.page, Some("edit"));
         popover.set_child(Some(&stack));
 
         let button = gtk::MenuButton::builder().child(&status).popover(&popover).build();
@@ -211,15 +277,26 @@ impl QuickSettings {
             button,
             popover,
             stack,
+            main,
+            slots,
+            editor,
+            mixer,
+            _media: media,
+            notes: notes.clone(),
+            notes_home: notes_home.clone(),
+            tray: Tray::new(),
             osd,
             net_icon,
             vol_icon,
             bat_icon,
+            mic_icon,
             bat_box,
             bat_page_icon,
             bat_label,
             vol_button,
             vol_scale,
+            mic_button,
+            mic_scale,
             bright_scale,
             wifi_tile,
             wifi_list,
@@ -229,6 +306,9 @@ impl QuickSettings {
             pw_entry,
             wifi_status,
             volume: Cell::new(None),
+            microphone: Cell::new(None),
+            recording: Cell::new(false),
+            has_battery: Cell::new(false),
             net: RefCell::new(NetState::default()),
             backlight,
             pending_ssid: RefCell::new(None),
@@ -255,6 +335,44 @@ impl QuickSettings {
                 q.show_volume(Some(v), false);
             }
         });
+        let q = qs.clone();
+        qs.mic_scale.connect_value_changed(move |s| {
+            if !q.updating.get() {
+                system::level_set(system::MICROPHONE, s.value());
+                q.show_microphone(Some(Volume { level: s.value(), muted: false }), false);
+            }
+        });
+        let q = qs.clone();
+        qs.mic_button.connect_clicked(move |_| {
+            system::level_toggle_mute(system::MICROPHONE);
+            if let Some(mut v) = q.microphone.get() {
+                v.muted = !v.muted;
+                q.show_microphone(Some(v), false);
+            }
+        });
+        let n = qs.notes.clone();
+        dnd_tile.connect_toggled(move |t| n.set_quiet(t.is_active()));
+        qs.notes.connect_changed(move |_, quiet| dnd_tile.set_active(quiet));
+        let q = qs.clone();
+        sound.connect_clicked(move |_| {
+            q.mixer.refresh();
+            q.stack.set_visible_child_name("sound");
+        });
+        let q = qs.clone();
+        edit.connect_clicked(move |_| q.stack.set_visible_child_name("edit"));
+        for b in [&qs.mixer.back, &qs.editor.back] {
+            let q = qs.clone();
+            b.connect_clicked(move |_| q.stack.set_visible_child_name("main"));
+        }
+        // hidden ones must not leave a gap
+        for (_, slot) in &qs.slots {
+            let q = qs.clone();
+            if let Some(c) = slot.first_child() {
+                c.connect_visible_notify(move |_| q.show_slots(&q.editor.layout.borrow()));
+            }
+        }
+        let q = qs.clone();
+        qs.editor.connect_changed(move |l| q.arrange(l));
         let q = qs.clone();
         qs.bright_scale.connect_value_changed(move |s| {
             if q.updating.get() {
@@ -295,7 +413,11 @@ impl QuickSettings {
         });
         let q = qs.clone();
         qs.popover.connect_show(move |_| {
+            if q.notes.panel.is_ancestor(&q.popover) {
+                q.notes.opened();
+            }
             q.refresh_volume();
+            q.refresh_microphone();
             q.refresh_brightness();
             q.refresh_net();
         });
@@ -316,16 +438,87 @@ impl QuickSettings {
 
         // ---- watchers -------------------------------------------------------
         let q = qs.clone();
-        system::volume_watch(move || q.refresh_volume());
+        let r = qs.clone();
+        let sound_changed = move || {
+            q.refresh_volume();
+            q.refresh_microphone();
+            if q.mixer.page.is_mapped() {
+                q.mixer.refresh();
+            }
+        };
+        system::volume_watch(sound_changed, move || r.refresh_recording());
         let q = qs.clone();
         system::net_watch(move || q.refresh_net());
         let q = qs.clone();
         let power = Power::new(move |b| q.show_battery(&b));
         *qs._power.borrow_mut() = Some(power);
         qs.refresh_volume();
+        qs.refresh_recording();
         qs.refresh_net();
         qs.refresh_brightness();
         qs
+    }
+
+    // ---- what is there ----------------------------------------------------------
+    fn arrange(&self, l: &Layout) {
+        let mut last = self.main.first_child();
+        for (name, _) in &l.menu {
+            if let Some((_, slot)) = self.slots.iter().find(|s| s.0 == *name) {
+                self.main.reorder_child_after(slot, last.as_ref());
+                last = Some(slot.clone().upcast());
+            }
+        }
+        // the notifications are in one place at a time
+        let here = l.shows("notifications");
+        let there = self.slots.iter().find(|s| s.0 == "notifications").and_then(|s| s.1.first_child()).and_downcast::<gtk::Box>();
+        if let Some(there) = there.filter(|_| here != self.notes.panel.is_ancestor(&self.popover) || self.notes.panel.parent().is_none()) {
+            if let Some(old) = self.notes.panel.parent().and_downcast::<gtk::Box>() {
+                old.remove(&self.notes.panel);
+            }
+            if here { there.append(&self.notes.panel) } else { self.notes_home.prepend(&self.notes.panel) }
+            self.notes.panel.set_height_request(if here { 260 } else { 400 });
+        }
+        self.show_slots(l);
+        self.tray.widget.set_visible(l.shows("bar-indicators"));
+        self.net_icon.set_visible(l.shows("bar-network"));
+        self.vol_icon.set_visible(l.shows("bar-volume"));
+        self.bat_icon.set_visible(l.shows("bar-battery") && self.has_battery.get());
+    }
+
+    fn show_slots(&self, l: &Layout) {
+        for (name, slot) in &self.slots {
+            let wanted = l.shows(name) || *name == "microphone" && self.recording.get();
+            slot.set_visible(wanted && slot.first_child().is_some_and(|c| c.get_visible()));
+        }
+    }
+
+    // ---- microphone -------------------------------------------------------------
+    fn refresh_recording(self: &Rc<Self>) {
+        let q = self.clone();
+        mixer::recording(move |on| {
+            q.recording.set(on);
+            q.mic_icon.set_visible(on);
+            q.show_slots(&q.editor.layout.borrow());
+            q.refresh_microphone();
+        });
+    }
+
+    fn refresh_microphone(self: &Rc<Self>) {
+        let q = self.clone();
+        if self.mic_button.is_mapped() || self.recording.get() {
+            system::level_get(system::MICROPHONE, move |v| q.show_microphone(v, true));
+        }
+    }
+
+    fn show_microphone(&self, v: Option<Volume>, move_slider: bool) {
+        self.microphone.set(v);
+        self.mic_button.set_icon_name(system::microphone_icon(v));
+        self.mic_scale.set_sensitive(v.is_some());
+        if let Some(v) = v.filter(|_| move_slider) {
+            self.updating.set(true);
+            self.mic_scale.set_value(v.level);
+            self.updating.set(false);
+        }
     }
 
     // ---- volume ---------------------------------------------------------------
@@ -419,7 +612,8 @@ impl QuickSettings {
 
     // ---- battery ----------------------------------------------------------------
     fn show_battery(&self, b: &Battery) {
-        self.bat_icon.set_visible(b.present);
+        self.has_battery.set(b.present);
+        self.bat_icon.set_visible(b.present && self.editor.layout.borrow().shows("bar-battery"));
         self.bat_box.set_visible(b.present);
         if !b.present {
             return;

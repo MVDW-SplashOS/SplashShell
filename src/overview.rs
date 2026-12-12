@@ -22,6 +22,7 @@
 
 use crate::apps;
 use crate::layout;
+use crate::liveicon;
 use crate::motion::{ease_out_back, ease_out_cubic, Motion};
 use crate::wayfire;
 use adw::prelude::*;
@@ -805,10 +806,7 @@ impl Overview {
     }
 
     fn dash_item(self: &Rc<Self>, app: &gio::AppInfo, running: Vec<u64>) -> Motion {
-        let image = gtk::Image::builder().pixel_size(self.dash_icon_size()).build();
-        if let Some(icon) = app.icon() {
-            image.set_from_gicon(&icon);
-        }
+        let image = liveicon::app_icon(app, self.dash_icon_size());
         let button = gtk::Button::builder().child(&image).build();
         button.add_css_class("dash-item");
         button.set_tooltip_text(Some(&app.display_name()));
@@ -936,10 +934,7 @@ impl Overview {
     // ---- app grid and search ------------------------------------------------
 
     fn app_tile(self: &Rc<Self>, app: &gio::AppInfo) -> gtk::Button {
-        let image = gtk::Image::builder().pixel_size(96).build();
-        if let Some(icon) = app.icon() {
-            image.set_from_gicon(&icon);
-        }
+        let image = liveicon::app_icon(app, 96);
         let label = gtk::Label::builder()
             .label(app.display_name())
             .ellipsize(gtk::pango::EllipsizeMode::End)

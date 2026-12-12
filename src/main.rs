@@ -26,13 +26,19 @@ mod coverage;
 mod framed;
 mod greeter;
 mod layout;
+mod liveicon;
 mod logind;
+mod media;
+mod mixer;
 mod motion;
+mod notify;
 mod osd;
 mod overview;
+mod qslayout;
 mod quicksettings;
 mod system;
 mod topbar;
+mod tray;
 mod wallpaper;
 mod wayfire;
 
@@ -60,6 +66,7 @@ struct Shell {
     quick: Rc<quicksettings::QuickSettings>,
     bar: Rc<topbar::TopBar>,
     osd: Rc<osd::Osd>,
+    notes: Rc<notify::Notifications>,
     backgrounds: Rc<background::Backgrounds>,
     primary: RefCell<gdk::Monitor>,
     /// monitors whose resizing we follow
@@ -98,6 +105,7 @@ impl Shell {
             *self.primary.borrow_mut() = first.clone();
             self.bar.set_monitor(first);
             self.osd.set_monitor(first);
+            self.notes.set_monitor(first);
             self.overview.set_monitor(first);
         }
         // the output ids change with the outputs
@@ -233,7 +241,8 @@ fn start(app: &adw::Application) {
     backgrounds.sync(&monitors, if intro { 0.0 } else { 1.0 });
 
     let osd = osd::Osd::new(app, &primary);
-    let bar = Rc::new(topbar::new(app, &primary, osd.clone()));
+    let notes = notify::Notifications::new(app, &primary);
+    let bar = Rc::new(topbar::new(app, &primary, osd.clone(), &notes));
     if intro {
         bar.window.set_opacity(0.0);
     }
@@ -258,6 +267,7 @@ fn start(app: &adw::Application) {
         quick: bar.quick.clone(),
         bar: bar.clone(),
         osd,
+        notes,
         backgrounds: backgrounds.clone(),
         primary: RefCell::new(primary),
         watched: RefCell::default(),

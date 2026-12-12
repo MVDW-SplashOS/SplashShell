@@ -41,6 +41,14 @@ fn favorite_ids() -> Vec<String> {
     }
 }
 
+/// To its window, or start it.
+pub fn show(app: &gio::AppInfo) {
+    match crate::wayfire::list_views().iter().find(|v| matches(app, &v.app_id)) {
+        Some(v) => crate::wayfire::focus_view(v.id),
+        None => launch(app),
+    }
+}
+
 pub fn favorites() -> Vec<gio::DesktopAppInfo> {
     favorite_ids().iter().filter_map(|id| gio::DesktopAppInfo::new(id)).collect()
 }

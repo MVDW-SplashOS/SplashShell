@@ -141,9 +141,15 @@ pub struct Volume {
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 
+pub const MICROPHONE: &str = "@DEFAULT_AUDIO_SOURCE@";
+
 pub fn volume_get(done: impl FnOnce(Option<Volume>) + 'static) {
+    level_get(SINK, done);
+}
+
+pub fn level_get(of: &str, done: impl FnOnce(Option<Volume>) + 'static) {
     // "Volume: 0.40" or "Volume: 0.40 [MUTED]"
-    run(&["wpctl", "get-volume", SINK], move |out| done(out.as_deref().and_then(parse_volume)));
+    run(&["wpctl", "get-volume", of], move |out| done(out.as_deref().and_then(parse_volume)));
 }
 
 fn parse_volume(out: &str) -> Option<Volume> {
@@ -153,15 +159,23 @@ fn parse_volume(out: &str) -> Option<Volume> {
 }
 
 pub fn volume_set(level: f64) {
+    level_set(SINK, level);
+}
+
+pub fn level_set(of: &str, level: f64) {
     let v = format!("{:.3}", level.clamp(0.0, 1.0));
-    run(&["wpctl", "set-volume", "-l", "1.0", SINK, &v], |_| {});
+    run(&["wpctl", "set-volume", "-l", "1.0", of, &v], |_| {});
     if level > 0.0 {
-        run(&["wpctl", "set-mute", SINK, "0"], |_| {});
+        run(&["wpctl", "set-mute", of, "0"], |_| {});
     }
 }
 
 pub fn volume_toggle_mute() {
-    run(&["wpctl", "set-mute", SINK, "toggle"], |_| {});
+    level_toggle_mute(SINK);
+}
+
+pub fn level_toggle_mute(of: &str) {
+    run(&["wpctl", "set-mute", of, "toggle"], |_| {});
 }
 
 pub fn volume_icon(v: Option<Volume>) -> &'static str {
@@ -174,11 +188,25 @@ pub fn volume_icon(v: Option<Volume>) -> &'static str {
     }
 }
 
-/// Call `changed` whenever PipeWire reports a sink/server change.
-pub fn volume_watch(changed: impl Fn() + 'static) {
-    let changed = debounced(120, changed);
+pub fn microphone_icon(v: Option<Volume>) -> &'static str {
+    match v {
+        None => "microphone-sensitivity-muted-symbolic",
+        Some(v) if v.muted || v.level <= 0.0 => "microphone-sensitivity-muted-symbolic",
+        Some(v) if v.level < 0.34 => "microphone-sensitivity-low-symbolic",
+        Some(v) if v.level < 0.67 => "microphone-sensitivity-medium-symbolic",
+        Some(_) => "microphone-sensitivity-high-symbolic",
+    }
+}
+
+/// Call `changed` whenever PipeWire reports a change of an output, a
+/// microphone, what plays or the defaults; `records` when an app starts or
+/// stops listening.
+pub fn volume_watch(changed: impl Fn() + 'static, records: impl Fn() + 'static) {
+    let (changed, records) = (debounced(120, changed), debounced(120, records));
     watch_lines(&["pactl", "subscribe"], move |l| {
-        if l.contains("sink") || l.contains("server") {
+        if l.contains("source-output") {
+            records();
+        } else if l.contains("sink") || l.contains("source") || l.contains("server") {
             changed();
         }
     });

@@ -45,11 +45,16 @@ like GNOME. The same binary is also the login screen
   `Ctrl+Alt+T` opens Ghostty. `Super+A` / the grid
   button: all apps (refreshed when apps are installed or removed). Typing
   searches the apps; Enter launches the first.
+- **Live app icons** - the clock's icon shows the time (hands and all), the
+  calendar's today's date, in the dash and the app grid. Any app can have
+  one: `X-SplashOS-LiveIcon=clock` (or `calendar`) and
+  `X-SplashOS-LiveIconFace=<icon without hands or digits>` in its desktop
+  file; see `src/liveicon.rs` for the geometry.
 - **GNOME gestures and shortcuts** - the top-left hot corner opens the
   overview; three-finger swipe up: overview, again: app grid, down: back;
   three-finger left/right: switch workspace (`vswipe`); `Super`+scroll
   switches workspaces; `Super+1..9` open (or focus) the dash's apps;
-  `Super+V` the calendar, `Super+S` the quick settings, `Alt+F2` the
+  `Super+V` the notifications and the calendar, `Super+S` the quick settings, `Alt+F2` the
   search; dragging a window to the top / side edge maximizes / tiles it;
   `Super+Up/Down/Left/Right` maximize, restore, tile.
 - **Workspaces** - dynamic like GNOME's (the used ones plus one empty one,
@@ -233,9 +238,50 @@ system gtk4-layer-shell, install it into the git-ignored `.devdeps/`:
     PKG_CONFIG_PATH=$PWD/.devdeps/lib/pkgconfig \
     RUSTFLAGS="-C link-arg=-Wl,-rpath,$PWD/.devdeps/lib" cargo build --release
 
+## Notifications
+
+The shell is the desktop's notification service
+(`org.freedesktop.Notifications`, `src/notify.rs`). Apps that use GLib's
+`GNotification`, libnotify or the Flatpak portal need nothing else.
+
+- A banner under the top bar, one at a time, for five seconds. It stays while
+  the pointer is on it; an urgent one stays until it is answered and also
+  shows over fullscreen windows.
+- All of them wait in the clock's menu (`Super+V`), until the shell ends;
+  a dot next to the clock says that there are new ones.
+- *Do Not Disturb* in that menu keeps banners away, except urgent ones.
+- A click does what the app asked for, or else goes to the app (from the
+  `desktop-entry` hint).
+
+## App indicators
+
+The tray icons of apps (StatusNotifierItem: KDE, Qt, Electron and
+libappindicator apps, `src/tray.rs`) are left of the status icons, with their
+label. A click opens the app's window, or its menu when it has nothing to
+open; the right button always opens the menu. The middle button and
+scrolling go to the app. Pictures in menus are not shown; the old X11 tray
+does not exist on Wayland.
+
+## More in the quick settings
+
+After GNOME's [Quick Settings Tweaks](https://github.com/qwreey/quick-settings-tweaks)
+extension; the code is new.
+
+- **What is playing** (`src/media.rs`): any MPRIS player, with its cover, the
+  buttons and the position. The card takes the colour of the cover; scroll
+  when there are several.
+- **Sound page** (the arrow at the volume, `src/mixer.rs`): the output, the
+  microphone, and the volume of every app that plays.
+- **Microphone**: its volume while an app records, and an orange icon in the
+  bar.
+- **Do Not Disturb**.
+- **Edit** (the pencil, `src/qslayout.rs`): hide and move what is there, hide
+  status icons, and have the notifications here instead of next to the
+  calendar. Kept in `~/.config/splash-shell/quick-settings`.
+
 ## Not there yet
 
-Notifications (and the message list in the calendar menu), Bluetooth /
+Bluetooth /
 power-profile / airplane-mode / dark-style tiles, a lock screen (Wayfire
 `session-lock`, `Super+L`), GNOME's Alt+Tab app switcher (Wayfire's
 `switcher` stands in), window titles / close buttons / app icons on the

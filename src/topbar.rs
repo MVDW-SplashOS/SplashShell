@@ -1,6 +1,6 @@
 //! The top bar, GNOME 47 style: the Activities button with the workspace
 //! indicator (a pill for the current workspace, dots for the others) on the
-//! left, the clock (calendar popover) in the middle, the system status
+//! left, the clock (popover: notifications, calendar) in the middle, the system status
 //! button (quick settings: network, volume, brightness, battery, power) on
 //! the right. A frosted strip on the desktop (Wayfire blurs what is behind
 //! it), transparent over the overview's backdrop. Pushing the pointer into
@@ -8,6 +8,7 @@
 
 use crate::adwx::WorkspaceIndicator;
 use crate::motion::Motion;
+use crate::notify::Notifications;
 use crate::osd::Osd;
 use crate::quicksettings::QuickSettings;
 use std::rc::Rc;
@@ -71,7 +72,7 @@ impl TopBar {
     }
 }
 
-pub fn new(app: &adw::Application, monitor: &gdk::Monitor, osd: Rc<Osd>) -> TopBar {
+pub fn new(app: &adw::Application, monitor: &gdk::Monitor, osd: Rc<Osd>, notes: &Rc<Notifications>) -> TopBar {
     let window = gtk::ApplicationWindow::new(app);
     window.add_css_class("topbar-window");
     window.init_layer_shell();
@@ -110,19 +111,40 @@ pub fn new(app: &adw::Application, monitor: &gdk::Monitor, osd: Rc<Osd>) -> TopB
     cal_box.append(&calendar);
     let cal_popover = gtk::Popover::builder().has_arrow(false).build();
     cal_popover.add_css_class("glass");
-    cal_popover.set_child(Some(&cal_box));
+    // GNOME's date menu: the notifications on the left
+    let menu = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+    // (put there by the quick settings, which can have them, too)
+    menu.append(&cal_box);
+    cal_popover.set_child(Some(&menu));
     {
         // opening it goes back to today
-        let (calendar, date) = (calendar.clone(), date.clone());
-        cal_popover.connect_show(move |_| {
+        let (calendar, date, notes) = (calendar.clone(), date.clone(), notes.clone());
+        cal_popover.connect_show(move |p| {
+            if notes.panel.is_ancestor(p) {
+                notes.opened();
+            }
             if let Ok(now) = glib::DateTime::now_local() {
                 calendar.select_day(&now);
                 date.set_text(&now.format("%A\n%B %-d %Y").map(|s| s.to_string()).unwrap_or_default());
             }
         });
     }
+    // a dot for new notifications, a crossed bell for Do Not Disturb; as
+    // wide on the other side, so that the clock stays in the middle
+    let mark = gtk::Image::builder().pixel_size(14).width_request(14).build();
+    let clock_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    clock_box.append(&gtk::Box::builder().width_request(14).build());
+    clock_box.append(&clock);
+    clock_box.append(&mark);
+    notes.connect_changed(move |unread, quiet| {
+        mark.set_icon_name(match (unread, quiet) {
+            (_, true) => Some("notifications-disabled-symbolic"),
+            (true, _) => Some("media-record-symbolic"),
+            _ => None,
+        });
+    });
     let clock_button = gtk::MenuButton::builder()
-        .child(&clock)
+        .child(&clock_box)
         .popover(&cal_popover)
         .build();
     clock_button.add_css_class("panel-button");
@@ -142,13 +164,16 @@ pub fn new(app: &adw::Application, monitor: &gdk::Monitor, osd: Rc<Osd>) -> TopB
     });
 
     // ---- system status: quick settings ----------------------------------
-    let quick = QuickSettings::new(osd, system_action);
+    let quick = QuickSettings::new(osd, notes, &menu, system_action);
+    let end = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    end.append(&quick.tray.widget);
+    end.append(&quick.button);
 
     let bar = gtk::CenterBox::new();
     bar.add_css_class("panel");
     bar.set_start_widget(Some(&activities));
     bar.set_center_widget(Some(&clock_button));
-    bar.set_end_widget(Some(&quick.button));
+    bar.set_end_widget(Some(&end));
     let motion = Motion::new(&bar);
     window.set_child(Some(&motion));
 
