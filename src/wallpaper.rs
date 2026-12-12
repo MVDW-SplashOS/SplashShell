@@ -129,6 +129,131 @@ pub async fn load() -> Option<gdk::Texture> {
     .flatten()
 }
 
+/// Width of the blurred wallpaper. It is only ever seen blurred and
+/// stretched over the screen, so a small image is enough (and quick to
+/// blur and upload).
+const BLUR_WIDTH: usize = 480;
+/// Box blur radius at BLUR_WIDTH (three passes: about a Gaussian), ~25px
+/// on a 1280px screen - GNOME's "Blur my Shell" overview look.
+const BLUR_RADIUS: usize = 9;
+/// Colour boost after blurring (blurring washes colours out; macOS'
+/// "vibrancy" saturates them).
+const BLUR_SATURATION: f32 = 1.25;
+
+/// The overview's frosted backdrop: `texture` scaled down, blurred and
+/// saturated. Runs off the main thread.
+pub async fn blurred(texture: gdk::Texture) -> Option<gdk::Texture> {
+    gio::spawn_blocking(move || {
+        let (w, h) = (texture.width() as usize, texture.height() as usize);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let stride = w * 4;
+        let mut pixels = vec![0u8; stride * h];
+        // GdkMemoryFormat default: premultiplied B8G8R8A8 (byte order)
+        texture.download(&mut pixels, stride);
+        let (bw, bh, mut small) = downscale(&pixels, w, h, BLUR_WIDTH);
+        for _ in 0..3 {
+            box_blur(&mut small, bw, bh, BLUR_RADIUS);
+        }
+        saturate(&mut small, BLUR_SATURATION);
+        let bytes = glib::Bytes::from_owned(small);
+        Some(
+            gdk::MemoryTexture::new(bw as i32, bh as i32, gdk::MemoryFormat::B8g8r8a8Premultiplied, &bytes, bw * 4)
+                .upcast::<gdk::Texture>(),
+        )
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Area-average `pixels` (w x h, 4 bytes each) down to `target_w` wide
+/// (never up). Returns (width, height, pixels).
+pub fn downscale(pixels: &[u8], w: usize, h: usize, target_w: usize) -> (usize, usize, Vec<u8>) {
+    let tw = target_w.clamp(1, w);
+    let th = ((h * tw) as f64 / w as f64).round().max(1.0) as usize;
+    let mut out = vec![0u8; tw * th * 4];
+    for ty in 0..th {
+        let (y0, y1) = (ty * h / th, ((ty + 1) * h / th).max(ty * h / th + 1));
+        for tx in 0..tw {
+            let (x0, x1) = (tx * w / tw, ((tx + 1) * w / tw).max(tx * w / tw + 1));
+            let mut acc = [0u32; 4];
+            for y in y0..y1 {
+                let row = &pixels[(y * w + x0) * 4..(y * w + x1) * 4];
+                for px in row.chunks_exact(4) {
+                    for c in 0..4 {
+                        acc[c] += px[c] as u32;
+                    }
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as u32;
+            let o = (ty * tw + tx) * 4;
+            for c in 0..4 {
+                out[o + c] = ((acc[c] + n / 2) / n) as u8;
+            }
+        }
+    }
+    (tw, th, out)
+}
+
+/// One horizontal and one vertical box blur pass of `radius`, edges
+/// clamped (so the borders do not darken).
+pub fn box_blur(pixels: &mut [u8], w: usize, h: usize, radius: usize) {
+    let mut line: Vec<[u32; 4]> = Vec::new();
+    let pass = |pixels: &mut [u8], len: usize, count: usize, index: &dyn Fn(usize, usize) -> usize,
+                line: &mut Vec<[u32; 4]>| {
+        let r = radius as isize;
+        let n = (2 * radius + 1) as u32;
+        for k in 0..count {
+            line.clear();
+            line.extend((0..len).map(|i| {
+                let o = index(k, i);
+                [pixels[o] as u32, pixels[o + 1] as u32, pixels[o + 2] as u32, pixels[o + 3] as u32]
+            }));
+            let at = |i: isize| line[i.clamp(0, len as isize - 1) as usize];
+            let mut sum = [0u32; 4];
+            for i in -r..=r {
+                let p = at(i);
+                for c in 0..4 {
+                    sum[c] += p[c];
+                }
+            }
+            for i in 0..len {
+                let o = index(k, i);
+                for c in 0..4 {
+                    pixels[o + c] = ((sum[c] + n / 2) / n) as u8;
+                }
+                let (add, sub) = (at(i as isize + r + 1), at(i as isize - r));
+                for c in 0..4 {
+                    sum[c] = sum[c] + add[c] - sub[c];
+                }
+            }
+        }
+    };
+    pass(pixels, w, h, &|row, i| (row * w + i) * 4, &mut line);
+    pass(pixels, h, w, &|col, i| (i * w + col) * 4, &mut line);
+}
+
+/// Scale the colours' saturation by `amount` (B, G, R, A bytes).
+pub fn saturate(pixels: &mut [u8], amount: f32) {
+    for px in pixels.chunks_exact_mut(4) {
+        let (b, g, r) = (px[0] as f32, px[1] as f32, px[2] as f32);
+        let grey = 0.0721 * b + 0.7154 * g + 0.2125 * r;
+        let a = px[3] as f32;
+        for c in 0..3 {
+            px[c] = (grey + (px[c] as f32 - grey) * amount).clamp(0.0, a) as u8;
+        }
+    }
+}
+
+/// Where the shell hands the blurred wallpaper to the splash-overview
+/// plugin.
+pub fn backdrop_path() -> PathBuf {
+    let dir = std::env::var("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+    dir.join("splash-shell-backdrop.png")
+}
+
 /// Call `changed` when a new image of the day has landed. `update` writes
 /// the metadata last, so its arrival means both files are complete. Keep
 /// the returned monitor alive for as long as it should watch.
@@ -175,6 +300,41 @@ mod tests {
         // zoom grows around the centre
         let z = cover(100.0, 100.0, graphene::Rect::new(0.0, 0.0, 100.0, 100.0), 2.0);
         assert_eq!((z.x(), z.y(), z.width()), (-50.0, -50.0, 200.0));
+    }
+
+    #[test]
+    fn blur_steps() {
+        // a 4x2 image: left half white, right half black (opaque)
+        let mut px = Vec::new();
+        for _y in 0..2 {
+            for x in 0..4 {
+                let v = if x < 2 { 255 } else { 0 };
+                px.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let (w, h, small) = downscale(&px, 4, 2, 2);
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&small, &[255, 255, 255, 255, 0, 0, 0, 255]);
+        // never upscales
+        assert_eq!(downscale(&px, 4, 2, 100).0, 4);
+        // a blur spreads the edge but keeps flat areas and alpha
+        let mut row = px[..16].to_vec();
+        box_blur(&mut row, 4, 1, 1);
+        assert_eq!(row[0], 255, "clamped edge stays white");
+        assert!(row[4] > 128 && row[4] < 255);
+        assert!(row[8] > 0 && row[8] < 128);
+        assert!(row.chunks(4).all(|p| p[3] == 255));
+        // saturation: grey stays grey, colours move away from it
+        let mut grey = vec![100, 100, 100, 255];
+        saturate(&mut grey, 1.5);
+        assert_eq!(grey, [100, 100, 100, 255]);
+        let mut red = vec![50, 50, 200, 255];
+        saturate(&mut red, 1.5);
+        assert!(red[2] > 200 && red[0] < 50);
+        // premultiplied: never above alpha
+        let mut half = vec![0, 0, 120, 128];
+        saturate(&mut half, 3.0);
+        assert!(half[2] <= 128);
     }
 
     #[test]

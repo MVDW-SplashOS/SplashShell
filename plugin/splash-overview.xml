@@ -15,9 +15,21 @@
 		</option>
 		<option name="neighbour_dim" type="double">
 			<_short>Brightness of the neighbouring workspaces</_short>
-			<default>0.8</default>
+			<default>1.0</default>
 			<min>0.0</min>
 			<max>1.0</max>
+		</option>
+		<option name="workspace_left" type="activator">
+			<_short>Previous workspace while the overview is open (vswitch cannot run then)</_short>
+			<default>&lt;super&gt; KEY_PAGEUP | &lt;ctrl&gt; &lt;alt&gt; KEY_LEFT</default>
+		</option>
+		<option name="workspace_right" type="activator">
+			<_short>Next workspace while the overview is open</_short>
+			<default>&lt;super&gt; KEY_PAGEDOWN | &lt;ctrl&gt; &lt;alt&gt; KEY_RIGHT</default>
+		</option>
+		<option name="scroll_modifier" type="key">
+			<_short>Modifier that makes scrolling switch workspaces on the desktop</_short>
+			<default>&lt;super&gt;</default>
 		</option>
 	</plugin>
 </wayfire>

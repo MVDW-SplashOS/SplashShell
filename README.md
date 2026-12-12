@@ -5,6 +5,14 @@ The SplashOS desktop: [Wayfire](https://wayfire.org) as the compositor and
 like GNOME. The same binary is also the login screen
 (`splash-shell --greeter`, see [Login screen](#login-screen)).
 
+- **Look** - GNOME 47's layout and sizes (32px top bar, 26px pills,
+  the 24em search entry, a dash of 64px icons with 12px padding, 96px app
+  grid icons - `src/layout.rs` has GNOME's overview math) in an Apple-like
+  frosted glass material from SplashAdwaita: the top bar, its menus, the
+  on-screen display and app windows' sidebars are translucent and Wayfire's
+  `blur` plugin frosts what is behind them; the overview's backdrop is the
+  wallpaper blurred (like GNOME with "Blur my Shell"), made once by the
+  shell (`wallpaper::blurred`) and drawn by the plugin.
 - **Top bar** - the Activities button with the workspace indicator (a pill
   for the current workspace, dots for the others; scroll to switch), the
   clock with a calendar, and the status icons (network, volume, battery)
@@ -27,12 +35,27 @@ like GNOME. The same binary is also the login screen
   its windows arranged inside by Wayfire's `scale` plugin, the
   neighbouring workspaces peeking in from the sides (click to switch), and
   the dash: favorites (Ghostty, Settings) | running apps | app grid.
+  With more than two workspaces a strip of workspace thumbnails sits above
+  the card (click one to switch). Scrolling switches workspaces;
+  middle-clicking a window closes it. Dash and app grid icons have GNOME's
+  right-click menu (Open / New Window, Pin to Dash / Unpin, Quit; pins are
+  kept in `~/.config/splash-shell/favorites`), middle-click opens a new
+  window. The app grid is paged sideways like GNOME's (rows x columns picked
+  for the screen's shape, page dots).
   `Ctrl+Alt+T` opens Ghostty. `Super+A` / the grid
   button: all apps (refreshed when apps are installed or removed). Typing
   searches the apps; Enter launches the first.
-- **Workspaces** - a row of 4 in Wayfire; the shell shows the used ones
-  plus one empty one, like GNOME's dynamic workspaces. `Super+Page Up/Down`
-  or `Ctrl+Alt+Left/Right` switch, with `Shift` the window moves along.
+- **GNOME gestures and shortcuts** - the top-left hot corner opens the
+  overview; three-finger swipe up: overview, again: app grid, down: back;
+  three-finger left/right: switch workspace (`vswipe`); `Super`+scroll
+  switches workspaces; `Super+1..9` open (or focus) the dash's apps;
+  `Super+V` the calendar, `Super+S` the quick settings, `Alt+F2` the
+  search; dragging a window to the top / side edge maximizes / tiles it;
+  `Super+Up/Down/Left/Right` maximize, restore, tile.
+- **Workspaces** - dynamic like GNOME's (the used ones plus one empty one,
+  kept by the plugin). `Super+Page Up/Down`
+  or `Ctrl+Alt+Left/Right` switch, in the overview too, with `Shift` the
+  window moves along.
 - **Monitors** - like GNOME: the background on every monitor, the top
   bar, overview and on-screen display on the primary (the first one).
   Plugging monitors in or out and mode changes are followed; workspace and
@@ -48,17 +71,24 @@ like GNOME. The same binary is also the login screen
 ## splash-overview (Wayfire plugin, `plugin/`)
 
 The overview's workspace strip is a Wayfire plugin (C++): the workspaces
-as rounded cards on a dark backdrop, the current one's windows spread out
+as rounded cards (a GLES shader rounds them) on the blurred wallpaper the
+shell hands it, a strip of thumbnails above them with more than two
+workspaces, the current one's windows spread out
 inside its card, neighbours peeking in. Click a window to pick it, click a
 neighbour to slide to it, drag a window onto another card to move it there,
-click empty space to close. It also makes the workspaces dynamic like
+click empty space to close, scroll to switch workspaces (on the desktop
+with Super held), middle-click a window to close it; while it is open it
+takes vswitch's keys (`workspace_left` / `workspace_right`), since vswitch
+cannot run then. An open that comes while another plugin holds the output
+(vswitch still sliding, a window being moved) is retried for up to 1.5 s
+instead of dropped. It also makes the workspaces dynamic like
 GNOME's (the used ones plus one empty one, up to 16).
 
 It renders below the TOP/OVERLAY layers and grabs input only up to the
 WORKSPACE layer, so the shell's top bar, search field and dash stay on top
 and clickable; its cards use their own workspace streams without the
 shell's panels. The shell drives it over IPC (`splash-overview/open`,
-`/close`, `/info`, `/set-layout`) and follows it through
+`/close`, `/info`, `/set-layout`, `/set-backdrop`) and follows it through
 `plugin-activation-state-changed`. Without the plugin the shell falls back
 to Wayfire's `scale` plus cards drawn by its own background.
 
@@ -205,7 +235,13 @@ system gtk4-layer-shell, install it into the git-ignored `.devdeps/`:
 
 ## Not there yet
 
-Notifications, Bluetooth / power-profile / airplane-mode tiles, a lock
-screen (Wayfire `session-lock`), multi-monitor top bars, keyboard
-navigation inside the overview,
-screenshots/portals for wlroots, a polkit agent.
+Notifications (and the message list in the calendar menu), Bluetooth /
+power-profile / airplane-mode / dark-style tiles, a lock screen (Wayfire
+`session-lock`, `Super+L`), GNOME's Alt+Tab app switcher (Wayfire's
+`switcher` stands in), window titles / close buttons / app icons on the
+overview's window previews, dragging apps from the grid to the dash or to a
+workspace, app folders, the workspace switch following touchpad fingers in
+the overview, the screenshot UI, the end-session dialogs, multi-monitor top
+bars, keyboard navigation inside the overview, screenshots/portals for
+wlroots, a polkit agent. Flatpak apps use the runtime's libadwaita, so
+their sidebars are not frosted.

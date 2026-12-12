@@ -12,7 +12,13 @@
 //!
 //! Workspaces: Wayfire has a fixed horizontal grid; like GNOME's dynamic
 //! workspaces, the overview and the top bar show the workspaces in use plus
-//! one empty one.
+//! one empty one. Scrolling in the overview switches between them.
+//!
+//! The app grid is GNOME's: pages of 96px icons (rows x columns picked for
+//! the screen's shape) with page dots, scrolled sideways, on the frosted
+//! (blurred wallpaper) backdrop. Dash and grid icons have GNOME's menu on
+//! right-click (New Window, Pin to Dash / Unpin, Quit); a middle-click opens
+//! a new window. Sizes come from crate::layout (GNOME 47's numbers).
 
 use crate::apps;
 use crate::layout;
@@ -42,19 +48,32 @@ type Listener<T> = RefCell<Vec<Box<dyn Fn(T)>>>;
 
 pub struct Overview {
     pub window: gtk::ApplicationWindow,
-    backdrop: gtk::Box,
+    backdrop: gtk::Overlay,
+    backdrop_picture: gtk::Picture,
     search: gtk::SearchEntry,
     search_motion: Motion,
     stack: gtk::Stack,
     dash: gtk::Box,
     dash_motion: Motion,
     dash_items: RefCell<Vec<Motion>>,
+    /// the dash's apps in order with their windows (Super+1..9)
+    dash_apps: RefCell<Vec<(gio::AppInfo, Vec<u64>)>>,
+    /// What the dash shows (app ids, running windows, icon size): rebuilt
+    /// only when that changes - a dash menu is an xdg popup, whose mapping
+    /// is a view-mapped event too, and a rebuild would destroy it
+    dash_key: RefCell<Option<DashKey>>,
+    /// The open right-click menu of a dash icon or app tile: closed and
+    /// detached before its icon is rebuilt (a popover outliving its parent
+    /// crashes GTK)
+    app_menu: RefCell<Option<gtk::PopoverMenu>>,
     peek_left: gtk::Button,
     peek_right: gtk::Button,
     results: gtk::FlowBox,
     /// the app grid is filled (again) when it is next shown
     grid_stale: Cell<bool>,
-    grid: gtk::FlowBox,
+    pages: adw::Carousel,
+    /// the screen's height (dash icon size, margins)
+    screen: Cell<(i32, i32)>,
     /// keeps telling us about installed / removed apps
     _app_monitor: gio::AppInfoMonitor,
     /// an input region update waits for the frame's layout
@@ -92,40 +111,35 @@ impl Overview {
 
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Type to search")
-            .width_request(380)
+            .width_request(layout::SEARCH_WIDTH)
             .halign(gtk::Align::Center)
             .build();
         search.add_css_class("pill");
         let search_motion = Motion::new(&search);
         search_motion.set_halign(gtk::Align::Center);
         search_motion.set_valign(gtk::Align::Start);
-        search_motion.set_margin_top(layout::SEARCH_TOP);
 
         // ---- pages ------------------------------------------------------
         let windows_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
-        let grid = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .homogeneous(true)
-            .min_children_per_line(1)
-            .max_children_per_line(8)
-            .row_spacing(24)
-            .column_spacing(24)
-            .valign(gtk::Align::Start)
-            .halign(gtk::Align::Center)
+        // GNOME's app grid: pages side by side, dots below
+        let pages = adw::Carousel::builder()
+            .allow_scroll_wheel(true)
+            .allow_mouse_drag(true)
+            .vexpand(true)
+            .hexpand(true)
             .build();
-        grid.add_css_class("app-grid");
-        let grid_scroll = gtk::ScrolledWindow::builder()
-            .child(&grid)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .build();
+        let dots = adw::CarouselIndicatorDots::builder().carousel(&pages).halign(gtk::Align::Center).build();
+        let grid_page = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        grid_page.append(&pages);
+        grid_page.append(&dots);
 
         let results = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .homogeneous(true)
             .max_children_per_line(8)
-            .row_spacing(24)
-            .column_spacing(24)
+            .row_spacing(12)
+            .column_spacing(12)
             .valign(gtk::Align::Start)
             .halign(gtk::Align::Center)
             .build();
@@ -139,20 +153,17 @@ impl Overview {
             .transition_type(gtk::StackTransitionType::Crossfade)
             .transition_duration(200)
             .vexpand(true)
-            .margin_top(layout::SEARCH_TOP + layout::SEARCH_HEIGHT + 24)
-            .margin_bottom(layout::DASH_BOTTOM + layout::DASH_HEIGHT + 24)
             .build();
         stack.add_named(&windows_page, Some("windows"));
-        stack.add_named(&grid_scroll, Some("apps"));
+        stack.add_named(&grid_page, Some("apps"));
         stack.add_named(&results_scroll, Some("search"));
 
         // ---- dash --------------------------------------------------------
-        let dash = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let dash = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         dash.add_css_class("dash");
         let dash_motion = Motion::new(&dash);
         dash_motion.set_halign(gtk::Align::Center);
         dash_motion.set_valign(gtk::Align::End);
-        dash_motion.set_margin_bottom(layout::DASH_BOTTOM);
 
         // ---- neighbour workspace cards (click to switch) -----------------
         let peek_left = gtk::Button::new();
@@ -164,9 +175,20 @@ impl Overview {
             b.set_visible(false);
         }
 
-        // backdrop (app grid / search) under the content
-        let backdrop = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // frosted backdrop (app grid / search) under the content: the
+        // blurred wallpaper (set_backdrop) and a tint; solid until the blur
+        // is ready
+        let backdrop_picture = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Cover)
+            .can_shrink(true)
+            .build();
+        let tint = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        tint.add_css_class("overview-glass");
+        let backdrop = gtk::Overlay::new();
+        backdrop.set_child(Some(&backdrop_picture));
+        backdrop.add_overlay(&tint);
         backdrop.add_css_class("overview-backdrop");
+        backdrop.add_css_class("solid");
 
         let root = gtk::Overlay::new();
         root.set_child(Some(&backdrop));
@@ -180,17 +202,22 @@ impl Overview {
         let this = Rc::new(Overview {
             window: window.clone(),
             backdrop,
+            backdrop_picture,
             search: search.clone(),
             search_motion,
             stack,
             dash,
             dash_motion,
             dash_items: RefCell::default(),
+            dash_apps: RefCell::default(),
+            dash_key: RefCell::default(),
+            app_menu: RefCell::default(),
             peek_left: peek_left.clone(),
             peek_right: peek_right.clone(),
             results,
             grid_stale: Cell::new(true),
-            grid,
+            pages,
+            screen: Cell::new((monitor.geometry().width(), monitor.geometry().height())),
             _app_monitor: gio::AppInfoMonitor::get(),
             layout_queued: Cell::new(false),
             open: Cell::new(false),
@@ -258,6 +285,26 @@ impl Overview {
             window.connect_map(move |_| this.update_layout_soon());
         }
         {
+            // GNOME: scrolling in the overview switches workspaces (the app
+            // grid's pages scroll themselves)
+            let this = Rc::downgrade(&this);
+            let scroll = gtk::EventControllerScroll::new(
+                gtk::EventControllerScrollFlags::BOTH_AXES | gtk::EventControllerScrollFlags::DISCRETE,
+            );
+            scroll.connect_scroll(move |_, dx, dy| {
+                let Some(this) = this.upgrade() else { return glib::Propagation::Proceed };
+                if this.page.get() != Page::Windows {
+                    return glib::Propagation::Proceed;
+                }
+                let d = if dy.abs() >= dx.abs() { dy } else { dx };
+                if d != 0.0 {
+                    this.switch_workspace_by(if d > 0.0 { 1 } else { -1 });
+                }
+                glib::Propagation::Stop
+            });
+            window.add_controller(scroll);
+        }
+        {
             // a queued update dies with the frame clock
             let this = Rc::downgrade(&this);
             window.connect_unrealize(move |_| {
@@ -276,15 +323,35 @@ impl Overview {
                     if this.open.get() && this.page.get() == Page::Apps {
                         this.build_grid();
                     }
+                    // names and icons may have changed too
+                    this.dash_key.replace(None);
                     this.rebuild_dash();
                 }
             });
         }
 
+        this.apply_metrics();
         this.refresh_views();
         this.refresh_workspaces();
         this.rebuild_dash();
         this
+    }
+
+    /// Margins and sizes for the current screen size (GNOME's layout).
+    fn apply_metrics(&self) {
+        let (w, h) = self.screen.get();
+        self.search_motion.set_margin_top(layout::SEARCH_TOP);
+        let area = layout::grid_area(w, h);
+        self.stack.set_margin_top(area.y as i32);
+        self.stack.set_margin_bottom((h as f32 - area.y - area.h).max(0.0) as i32);
+        self.dash_motion.set_margin_bottom(layout::DASH_BOTTOM);
+    }
+
+    /// The frosted backdrop of the app grid and search: the blurred
+    /// wallpaper.
+    pub fn set_backdrop(&self, texture: &gdk::Texture) {
+        self.backdrop_picture.set_paintable(Some(texture));
+        self.backdrop.remove_css_class("solid");
     }
 
     /// Does the splash-overview plugin draw the workspace cards?
@@ -296,6 +363,12 @@ impl Overview {
     pub fn set_monitor(self: &Rc<Self>, monitor: &gdk::Monitor) {
         self.close(true);
         self.window.set_monitor(Some(monitor));
+        let g = monitor.geometry();
+        if self.screen.replace((g.width(), g.height())) != (g.width(), g.height()) {
+            self.apply_metrics();
+            self.grid_stale.set(true);
+            self.rebuild_dash();
+        }
         self.refresh_workspaces();
     }
 
@@ -314,6 +387,52 @@ impl Overview {
             self.close(true);
         } else {
             self.open_page(Page::Windows);
+        }
+    }
+
+    /// Three-finger swipe up (GNOME): desktop -> overview -> app grid.
+    pub fn gesture_up(self: &Rc<Self>) {
+        if !self.open.get() {
+            self.open_page(Page::Windows);
+        } else if self.page.get() == Page::Windows {
+            self.set_page(Page::Apps);
+        }
+    }
+
+    /// Three-finger swipe down: app grid -> overview -> desktop.
+    pub fn gesture_down(self: &Rc<Self>) {
+        if !self.open.get() {
+            return;
+        }
+        if self.page.get() == Page::Windows {
+            self.close(true);
+        } else {
+            self.search.set_text("");
+            self.set_page(Page::Windows);
+        }
+    }
+
+    /// Alt+F2 / the search: the overview with the search field focused.
+    pub fn open_search(self: &Rc<Self>) {
+        if !self.open.get() {
+            self.open_page(Page::Windows);
+        }
+        self.search.grab_focus();
+    }
+
+    /// Super+1..9 (GNOME): open the dash's n-th app, or focus its window.
+    pub fn activate_dash(self: &Rc<Self>, n: usize) {
+        if !self.open.get() {
+            // the dash's apps without showing it
+            self.refresh_views();
+            self.rebuild_dash();
+        }
+        let entry = self.dash_apps.borrow().get(n.wrapping_sub(1)).cloned();
+        let Some((app, running)) = entry else { return };
+        self.close(true);
+        match running.first() {
+            Some(id) => wayfire::focus_view(*id),
+            None => apps::launch(&app),
         }
     }
 
@@ -552,13 +671,14 @@ impl Overview {
         if w <= 0 || h <= 0 {
             return;
         }
-        let card = layout::card(w, h);
+        let card = layout::card(w, h, false);
+        let gap = layout::card_gap(w, card);
         let view = self.ws_view.get();
         let windows = self.page.get() == Page::Windows;
 
         // neighbour cards: the visible slice beside the current card
-        let left_w = (card.x - layout::CARD_GAP).max(0.0) as i32;
-        let right_x = (card.x + card.w + layout::CARD_GAP) as i32;
+        let left_w = (card.x - gap).max(0.0) as i32;
+        let right_x = (card.x + card.w + gap) as i32;
         // with the plugin, clicking a neighbour card is handled by it
         let peeks = windows && !self.plugin;
         self.peek_left.set_visible(peeks && view.current > 0 && left_w > 0);
@@ -598,9 +718,6 @@ impl Overview {
     // ---- dash ---------------------------------------------------------------
 
     fn rebuild_dash(self: &Rc<Self>) {
-        while let Some(c) = self.dash.first_child() {
-            self.dash.remove(&c);
-        }
         let views = self.views.borrow().clone();
         let favorites: Vec<gio::AppInfo> = apps::favorites().into_iter().map(|a| a.upcast()).collect();
         // running apps that are not favorites, after a separator
@@ -616,13 +733,28 @@ impl Overview {
             }
         }
 
+        let running = |app: &gio::AppInfo| -> Vec<u64> {
+            views.iter().filter(|v| apps::matches(app, &v.app_id)).map(|v| v.id).collect()
+        };
+        let key = DashKey {
+            favorites: favorites.iter().map(|a| (app_key(a), running(a))).collect(),
+            others: others.iter().map(|a| (app_key(a), running(a))).collect(),
+            icon_size: self.dash_icon_size(),
+        };
+        if self.dash_key.borrow().as_ref() == Some(&key) {
+            return;
+        }
+        *self.dash_key.borrow_mut() = Some(key);
+        self.close_app_menu();
+        while let Some(c) = self.dash.first_child() {
+            self.dash.remove(&c);
+        }
+
         let mut items = Vec::new();
+        let mut dash_apps = Vec::new();
         let mut add = |this: &Rc<Self>, app: &gio::AppInfo| {
-            let running: Vec<u64> = views
-                .iter()
-                .filter(|v| apps::matches(app, &v.app_id))
-                .map(|v| v.id)
-                .collect();
+            let running = running(app);
+            dash_apps.push((app.clone(), running.clone()));
             let item = this.dash_item(app, running);
             this.dash.append(&item);
             items.push(item);
@@ -639,7 +771,15 @@ impl Overview {
             }
         }
 
-        let show_apps = gtk::Button::from_icon_name("view-app-grid-symbolic");
+        *self.dash_apps.borrow_mut() = dash_apps;
+        let show_apps = gtk::Button::builder()
+            .child(&gtk::Image::builder()
+                .icon_name("view-app-grid-symbolic")
+                .pixel_size(self.dash_icon_size() / 2)
+                .width_request(self.dash_icon_size())
+                .height_request(self.dash_icon_size())
+                .build())
+            .build();
         show_apps.add_css_class("dash-item");
         show_apps.add_css_class("show-apps");
         show_apps.set_tooltip_text(Some("Show Apps"));
@@ -660,8 +800,12 @@ impl Overview {
         self.update_layout_soon();
     }
 
+    fn dash_icon_size(&self) -> i32 {
+        layout::dash_icon_size(self.screen.get().1)
+    }
+
     fn dash_item(self: &Rc<Self>, app: &gio::AppInfo, running: Vec<u64>) -> Motion {
-        let image = gtk::Image::builder().pixel_size(52).build();
+        let image = gtk::Image::builder().pixel_size(self.dash_icon_size()).build();
         if let Some(icon) = app.icon() {
             image.set_from_gicon(&icon);
         }
@@ -680,6 +824,7 @@ impl Overview {
         overlay.set_child(Some(&button));
         overlay.add_overlay(&dot);
 
+        self.add_app_menu(&button, app, running.clone());
         let this = self.clone();
         let app = app.clone();
         button.connect_clicked(move |_| {
@@ -691,6 +836,101 @@ impl Overview {
             }
         });
         Motion::new(&overlay)
+    }
+
+    /// GNOME's app icon menu on right-click (New Window, Pin to Dash /
+    /// Unpin, Quit) and a new window on middle-click.
+    fn add_app_menu(self: &Rc<Self>, widget: &gtk::Button, app: &gio::AppInfo, running: Vec<u64>) {
+        let middle = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_MIDDLE).build();
+        {
+            let (this, app) = (self.clone(), app.clone());
+            middle.connect_released(move |g, _, _, _| {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                this.launch(&app);
+            });
+        }
+        widget.add_controller(middle);
+
+        let right = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_SECONDARY).build();
+        let (this, app) = (Rc::downgrade(self), app.clone());
+        right.connect_pressed(move |g, _, _, _| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let (Some(this), Some(widget)) = (this.upgrade(), g.widget()) else { return };
+            this.show_app_menu(&widget, &app, &running);
+        });
+        widget.add_controller(right);
+    }
+
+    fn show_app_menu(self: &Rc<Self>, widget: &gtk::Widget, app: &gio::AppInfo, running: &[u64]) {
+        let actions = gio::SimpleActionGroup::new();
+        let menu = gio::Menu::new();
+        let add = |name: &str, label: &str, f: Box<dyn Fn()>| {
+            let action = gio::SimpleAction::new(name, None);
+            action.connect_activate(move |_, _| f());
+            actions.add_action(&action);
+            menu.append(Some(label), Some(&format!("app.{name}")));
+        };
+        {
+            let (this, app) = (self.clone(), app.clone());
+            add("new-window", if running.is_empty() { "Open" } else { "New Window" }, Box::new(move || this.launch(&app)));
+        }
+        let pinned = apps::is_favorite(app);
+        {
+            let (this, app) = (Rc::downgrade(self), app.clone());
+            add(
+                "pin",
+                if pinned { "Unpin" } else { "Pin to Dash" },
+                Box::new(move || {
+                    apps::set_favorite(&app, !pinned);
+                    if let Some(this) = this.upgrade() {
+                        this.rebuild_dash();
+                    }
+                }),
+            );
+        }
+        if !running.is_empty() {
+            let ids = running.to_vec();
+            let quit = gio::Menu::new();
+            quit.append(Some("Quit"), Some("app.quit"));
+            let action = gio::SimpleAction::new("quit", None);
+            action.connect_activate(move |_, _| ids.iter().for_each(|id| wayfire::close_view(*id)));
+            actions.add_action(&action);
+            menu.append_section(None, &quit);
+        }
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.add_css_class("dash-menu");
+        popover.insert_action_group("app", Some(&actions));
+        self.close_app_menu();
+        popover.set_parent(widget);
+        popover.set_position(gtk::PositionType::Top);
+        // a popover must leave its parent before the parent goes (the dash
+        // is rebuilt often); after its action ran, hence the idle
+        let this = Rc::downgrade(self);
+        popover.connect_closed(move |p| {
+            let (p, this) = (p.clone(), this.clone());
+            glib::idle_add_local_once(move || {
+                if let Some(this) = this.upgrade() {
+                    let mut menu = this.app_menu.borrow_mut();
+                    if menu.as_ref() == Some(&p) {
+                        *menu = None;
+                    }
+                }
+                if p.parent().is_some() {
+                    p.unparent();
+                }
+            });
+        });
+        *self.app_menu.borrow_mut() = Some(popover.clone());
+        popover.popup();
+    }
+
+    /// Close and detach the open app menu, if any.
+    fn close_app_menu(&self) {
+        let Some(menu) = self.app_menu.take() else { return };
+        menu.popdown();
+        if menu.parent().is_some() {
+            menu.unparent();
+        }
     }
 
     // ---- app grid and search ------------------------------------------------
@@ -706,11 +946,23 @@ impl Overview {
             .max_width_chars(14)
             .justify(gtk::Justification::Center)
             .build();
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
         content.append(&image);
         content.append(&label);
-        let button = gtk::Button::builder().child(&content).build();
+        let button = gtk::Button::builder()
+            .child(&content)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
         button.add_css_class("app-tile");
+        let running: Vec<u64> = self
+            .views
+            .borrow()
+            .iter()
+            .filter(|v| apps::matches(app, &v.app_id))
+            .map(|v| v.id)
+            .collect();
+        self.add_app_menu(&button, app, running);
         let this = self.clone();
         let app = app.clone();
         button.connect_clicked(move |_| this.launch(&app));
@@ -721,15 +973,32 @@ impl Overview {
         if !self.grid_stale.replace(false) {
             return;
         }
-        while let Some(c) = self.grid.first_child() {
-            self.grid.remove(&c);
+        self.close_app_menu();
+        while self.pages.n_pages() > 0 {
+            self.pages.remove(&self.pages.nth_page(0));
         }
         let apps = apps::all();
-        // a FlowBox is as wide as its maximum columns: with fewer apps than
-        // that, cap the columns so the tiles stay centered
-        self.grid.set_max_children_per_line(columns(apps.len()));
-        for app in &apps {
-            self.grid.append(&self.app_tile(app));
+        let (w, h) = self.screen.get();
+        let (rows, cols) = layout::grid_mode(layout::grid_area(w, h));
+        let per_page = (rows * cols) as usize;
+        for chunk in apps.chunks(per_page.max(1)) {
+            let grid = gtk::Grid::builder()
+                .row_homogeneous(true)
+                .column_homogeneous(true)
+                .hexpand(true)
+                .vexpand(true)
+                .build();
+            grid.add_css_class("app-grid");
+            for i in 0..per_page {
+                let (col, row) = ((i as u32 % cols) as i32, (i as u32 / cols) as i32);
+                // empty cells keep the last page's tiles where the others are
+                let cell: gtk::Widget = match chunk.get(i) {
+                    Some(app) => self.app_tile(app).upcast(),
+                    None => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
+                };
+                grid.attach(&cell, col, row, 1, 1);
+            }
+            self.pages.append(&grid);
         }
     }
 
@@ -805,4 +1074,17 @@ fn on_output(v: &wayfire::View, ws: &wayfire::Workspaces) -> bool {
 /// Columns of the app grid / search results for `n` tiles (at most 8).
 fn columns(n: usize) -> u32 {
     (n as u32).clamp(1, 8)
+}
+
+/// The dash's content, to skip rebuilds that would change nothing.
+#[derive(Debug, PartialEq)]
+struct DashKey {
+    /// (app, its running windows) for the favorites and the others
+    favorites: Vec<(String, Vec<u64>)>,
+    others: Vec<(String, Vec<u64>)>,
+    icon_size: i32,
+}
+
+fn app_key(app: &gio::AppInfo) -> String {
+    app.id().map(|s| s.to_string()).unwrap_or_else(|| app.name().to_string())
 }

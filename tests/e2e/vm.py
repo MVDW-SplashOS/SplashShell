@@ -126,6 +126,29 @@ class Qmp:
             )
             time.sleep(0.05)
 
+    def move(self, x: int, y: int, width: int, height: int):
+        """Move the pointer to (x, y) (usb-tablet, absolute)."""
+        ax = int(x * 0x7FFF / max(width - 1, 1))
+        ay = int(y * 0x7FFF / max(height - 1, 1))
+        self.execute(
+            "input-send-event",
+            events=[
+                {"type": "abs", "data": {"axis": "x", "value": ax}},
+                {"type": "abs", "data": {"axis": "y", "value": ay}},
+            ],
+        )
+
+    def scroll_with(self, key: str, x: int, y: int, width: int, height: int, direction: str = "down"):
+        """One wheel step at (x, y) while `key` (a qcode, e.g. meta_l) is held."""
+        self.execute("input-send-event", events=[{"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": key}}}])
+        time.sleep(0.1)
+        try:
+            self.scroll(x, y, width, height, direction)
+            time.sleep(0.1)
+        finally:
+            self.execute("input-send-event", events=[{"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": key}}}])
+        time.sleep(0.05)
+
     def scroll(self, x: int, y: int, width: int, height: int, direction: str = "down"):
         """One wheel step at (x, y): direction "up" or "down"."""
         ax = int(x * 0x7FFF / max(width - 1, 1))
@@ -379,7 +402,8 @@ def default_kernel(disk: str) -> tuple[Path, Path] | None:
 def checkpoint_if_mounted(disk: str):
     """The VM reads the device directly. `sync` alone leaves recent writes
     in the ext4 journal, which the guest never replays (it booted stale
-    files); a freeze checkpoints the journal."""
+    files); a freeze checkpoints the journal, and flushing the device's
+    buffers drops what an earlier VM run cached."""
     import subprocess
     import sys
 
@@ -393,6 +417,10 @@ def checkpoint_if_mounted(disk: str):
         subprocess.run(["fsfreeze", "-u", mounts[0]])
     else:
         print("warning: could not freeze it; the guest may see stale files", file=sys.stderr)
+    # QEMU reads the device through its page cache, and file data the host
+    # wrote since an earlier run went around it: pages that run read are
+    # stale (a rebuilt library came up as "invalid ELF header")
+    subprocess.run(["blockdev", "--flushbufs", disk])
 
 
 class Vm:

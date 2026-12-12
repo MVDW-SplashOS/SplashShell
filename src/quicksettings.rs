@@ -80,7 +80,7 @@ impl QuickSettings {
         status.append(&gtk::Image::from_icon_name("system-shutdown-symbolic"));
 
         // ---- main page ------------------------------------------------------
-        let popover = gtk::Popover::new();
+        let popover = gtk::Popover::builder().has_arrow(false).build();
         popover.add_css_class("quick-settings-popover");
 
         let bat_page_icon = gtk::Image::new();

@@ -101,6 +101,10 @@ pub fn focus_view(id: u64) {
     call("window-rules/focus-view", json!({ "id": id }));
 }
 
+pub fn close_view(id: u64) {
+    call("window-rules/close-view", json!({ "id": id }));
+}
+
 /// The workspace grid of the shell's output (or the focused one).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Workspaces {
@@ -167,15 +171,36 @@ pub mod overview {
         })
     }
 
-    pub fn set_layout(card: crate::layout::Rect) {
-        call(
-            "splash-overview/set-layout",
+    /// The card for a `w` x `h` screen, with and without the workspace
+    /// thumbnails (crate::layout, GNOME's numbers).
+    pub fn layout_json(w: i32, h: i32) -> Value {
+        use crate::layout;
+        let mode = |thumbs: bool| {
+            let card = layout::card(w, h, thumbs);
             json!({
                 "x": card.x.round() as i64, "y": card.y.round() as i64,
                 "width": card.w.round() as i64, "height": card.h.round() as i64,
-                "gap": crate::layout::CARD_GAP as i64,
-                "radius": crate::layout::CARD_RADIUS as i64,
-            }),
+                "gap": layout::card_gap(w, card).round() as i64,
+                "radius": layout::card_radius(w, card) as i64,
+            })
+        };
+        let mut data = mode(false);
+        let mut thumbs = mode(true);
+        thumbs["top"] = layout::thumbnails_top(h).into();
+        thumbs["size"] = layout::thumbnails_height(h).into();
+        data["thumbnails"] = thumbs;
+        data
+    }
+
+    pub fn set_layout(w: i32, h: i32) {
+        call("splash-overview/set-layout", layout_json(w, h));
+    }
+
+    /// The overview's backdrop: the blurred wallpaper (a PNG), tinted.
+    pub fn set_backdrop(path: &std::path::Path, tint: [f64; 4]) {
+        call(
+            "splash-overview/set-backdrop",
+            json!({ "path": path.to_string_lossy(), "tint": tint }),
         );
     }
 }

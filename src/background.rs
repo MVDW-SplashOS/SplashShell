@@ -2,10 +2,13 @@
 //! shows (crate::wallpaper), on a layer-shell background surface per
 //! monitor. The image is decoded once, off the main thread, and shared.
 //!
-//! It also draws the overview's backdrop, GNOME style: as the overview
-//! opens, the wallpaper shrinks into a rounded workspace card on a dark
-//! background, with the neighbouring workspaces peeking in from the sides.
-//! Wayfire's scale plugin arranges the windows inside that card.
+//! It also makes the frosted backdrop of the overview - the wallpaper
+//! blurred (wallpaper::blurred), GNOME with "Blur my Shell" - for the
+//! splash-overview plugin and the app grid. Without the plugin it draws the
+//! overview itself: as it opens, the wallpaper shrinks into a rounded
+//! workspace card on the blurred backdrop, with the neighbouring workspaces
+//! peeking in from the sides; Wayfire's scale plugin arranges the windows
+//! inside that card.
 
 use crate::layout::{self, Rect};
 use crate::wallpaper;
@@ -21,12 +24,18 @@ use std::rc::Rc;
 /// `background` option (plugin/splash-overview.xml, data/wayfire.ini).
 const OVERVIEW_BG: gdk::RGBA = gdk::RGBA::new(0.051, 0.078, 0.141, 1.0);
 
+/// The tint over the blurred wallpaper (navy, so white text and the glass
+/// dash read on bright images too). The plugin gets the same.
+pub const BACKDROP_TINT: [f64; 4] = [0.051, 0.078, 0.141, 0.30];
+const BACKDROP_TINT_RGBA: gdk::RGBA = gdk::RGBA::new(0.051, 0.078, 0.141, 0.30);
+
 mod imp {
     use super::*;
 
     #[derive(Default)]
     pub struct Wallpaper {
         pub texture: RefCell<Option<gdk::Texture>>,
+        pub blurred: RefCell<Option<gdk::Texture>>,
         pub zoom: Cell<f64>,
         /// 0 = desktop, 1 = overview
         pub overview: Cell<f64>,
@@ -76,13 +85,21 @@ mod imp {
 
             if p > 0.0 {
                 snapshot.append_color(&OVERVIEW_BG, &screen);
+                if let Some(blurred) = self.blurred.borrow().as_ref() {
+                    let dest = wallpaper::cover(blurred.width() as f32, blurred.height() as f32, screen, 1.0);
+                    snapshot.push_clip(&screen);
+                    snapshot.append_scaled_texture(blurred, gsk::ScalingFilter::Linear, &dest);
+                    snapshot.pop();
+                    snapshot.append_color(&BACKDROP_TINT_RGBA, &screen);
+                }
             }
             let Some(texture) = self.texture.borrow().clone() else { return };
-            let card = Rect::lerp(full, layout::card(w, h), p);
-            let radius = layout::CARD_RADIUS * p;
+            let target = layout::card(w, h, false);
+            let card = Rect::lerp(full, target, p);
+            let radius = layout::card_radius(w, target) * p;
             for (side, shown) in [(-1.0, self.peek_left.get()), (1.0, self.peek_right.get())] {
                 if shown && p > 0.0 {
-                    let n = layout::neighbour(card, side);
+                    let n = layout::neighbour(w, card, side);
                     // neighbours are dimmer, like GNOME's inactive workspaces
                     self.card(snapshot, &texture, n, radius, p * 0.75);
                 }
@@ -106,6 +123,11 @@ impl Wallpaper {
 
     pub fn set_texture(&self, texture: Option<gdk::Texture>) {
         *self.imp().texture.borrow_mut() = texture;
+        self.queue_draw();
+    }
+
+    pub fn set_blurred(&self, texture: Option<gdk::Texture>) {
+        *self.imp().blurred.borrow_mut() = texture;
         self.queue_draw();
     }
 
@@ -133,8 +155,10 @@ impl Wallpaper {
 pub struct Backgrounds {
     app: adw::Application,
     texture: RefCell<Option<gdk::Texture>>,
+    blurred: RefCell<Option<gdk::Texture>>,
     surfaces: RefCell<Vec<(gdk::Monitor, gtk::ApplicationWindow, Wallpaper)>>,
     watch: RefCell<Option<gio::FileMonitor>>,
+    on_blurred: RefCell<Vec<Box<dyn Fn(&gdk::Texture)>>>,
 }
 
 impl Backgrounds {
@@ -142,8 +166,10 @@ impl Backgrounds {
         Rc::new(Backgrounds {
             app: app.clone(),
             texture: RefCell::default(),
+            blurred: RefCell::default(),
             surfaces: RefCell::default(),
             watch: RefCell::default(),
+            on_blurred: RefCell::default(),
         })
     }
 
@@ -164,6 +190,7 @@ impl Backgrounds {
             }
             let (window, wall) = surface(&self.app, monitor);
             wall.set_texture(self.texture.borrow().clone());
+            wall.set_blurred(self.blurred.borrow().clone());
             window.set_opacity(opacity);
             window.present();
             surfaces.push((monitor.clone(), window, wall));
@@ -178,11 +205,34 @@ impl Backgrounds {
         self.surfaces.borrow().iter().find(|(m, _, _)| m == monitor).map(|(_, _, wall)| wall.clone())
     }
 
-    fn show(&self, texture: Option<gdk::Texture>) {
+    /// Call `f` with the blurred wallpaper whenever there is a new one
+    /// (and right away if there is one already).
+    pub fn connect_blurred(&self, f: impl Fn(&gdk::Texture) + 'static) {
+        if let Some(t) = self.blurred.borrow().as_ref() {
+            f(t);
+        }
+        self.on_blurred.borrow_mut().push(Box::new(f));
+    }
+
+    fn show(self: &Rc<Self>, texture: Option<gdk::Texture>) {
         for (_, _, wall) in self.surfaces.borrow().iter() {
             wall.set_texture(texture.clone());
         }
-        *self.texture.borrow_mut() = texture;
+        *self.texture.borrow_mut() = texture.clone();
+        // the frosted backdrop, off the main thread
+        let Some(texture) = texture else { return };
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Some(blurred) = wallpaper::blurred(texture).await else { return };
+            let Some(this) = weak.upgrade() else { return };
+            for (_, _, wall) in this.surfaces.borrow().iter() {
+                wall.set_blurred(Some(blurred.clone()));
+            }
+            *this.blurred.borrow_mut() = Some(blurred.clone());
+            for f in this.on_blurred.borrow().iter() {
+                f(&blurred);
+            }
+        });
     }
 
     /// Load the image of the day (`ready` runs after this first attempt)

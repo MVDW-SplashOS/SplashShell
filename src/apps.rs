@@ -17,8 +17,55 @@ fn first_installed(ids: &[&str]) -> Option<gio::DesktopAppInfo> {
     ids.iter().find_map(|id| gio::DesktopAppInfo::new(id))
 }
 
+/// The user's dash favorites (Pin to Dash / Unpin): desktop file ids, one
+/// per line, in ~/.config/splash-shell/favorites. Until the first change
+/// the defaults (FAVORITES) are used.
+fn favorites_file() -> std::path::PathBuf {
+    // XDG_CONFIG_HOME read here, not through GLib (which caches it)
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(gtk::glib::user_config_dir)
+        .join("splash-shell")
+        .join("favorites")
+}
+
+fn favorite_ids() -> Vec<String> {
+    match std::fs::read_to_string(favorites_file()) {
+        Ok(text) => text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
+        Err(_) => FAVORITES
+            .iter()
+            .filter_map(|ids| first_installed(ids))
+            .filter_map(|a| a.id().map(|s| s.to_string()))
+            .collect(),
+    }
+}
+
 pub fn favorites() -> Vec<gio::DesktopAppInfo> {
-    FAVORITES.iter().filter_map(|ids| first_installed(ids)).collect()
+    favorite_ids().iter().filter_map(|id| gio::DesktopAppInfo::new(id)).collect()
+}
+
+pub fn is_favorite(app: &gio::AppInfo) -> bool {
+    app.id().is_some_and(|id| favorite_ids().iter().any(|f| *f == id.as_str()))
+}
+
+/// Pin `app` to the end of the dash, or unpin it.
+pub fn set_favorite(app: &gio::AppInfo, pinned: bool) {
+    let Some(id) = app.id().map(|s| s.to_string()) else { return };
+    let mut ids = favorite_ids();
+    ids.retain(|f| *f != id);
+    if pinned {
+        ids.push(id);
+    }
+    let path = favorites_file();
+    let result = path
+        .parent()
+        .map(std::fs::create_dir_all)
+        .unwrap_or(Ok(()))
+        .and_then(|_| std::fs::write(&path, ids.join("\n") + "\n"));
+    if let Err(e) = result {
+        eprintln!("splash-shell: cannot save favorites to {}: {e}", path.display());
+    }
 }
 
 /// The Settings app (the quick settings' gear button).
@@ -142,6 +189,17 @@ mod tests {
         let pick = first_installed(&["org.example.Missing.desktop", "org.example.Editor.desktop", "com.mitchellh.ghostty.desktop"]);
         assert_eq!(pick.unwrap().display_name(), "Text Editor");
         assert!(first_installed(&["org.example.Missing.desktop"]).is_none());
+        // pinning and unpinning, saved in the user's config
+        std::env::set_var("XDG_CONFIG_HOME", root.join("config"));
+        let editor_app = all().into_iter().find(|a| a.display_name() == "Text Editor").unwrap();
+        assert!(!is_favorite(&editor_app));
+        set_favorite(&editor_app, true);
+        assert!(is_favorite(&editor_app));
+        assert_eq!(names(favorites().iter().map(|a| a.clone().upcast()).collect()), ["Ghostty", "Settings", "Text Editor"]);
+        let settings_app: gio::AppInfo = favs[1].clone().upcast();
+        set_favorite(&settings_app, false);
+        assert_eq!(names(favorites().iter().map(|a| a.clone().upcast()).collect()), ["Ghostty", "Text Editor"]);
+        std::env::remove_var("XDG_CONFIG_HOME");
         let terminal: gio::AppInfo = favs[0].clone().upcast();
         assert!(matches(&terminal, "com.mitchellh.ghostty"));
         assert!(matches(&terminal, "COM.MITCHELLH.GHOSTTY"), "StartupWMClass, any case");

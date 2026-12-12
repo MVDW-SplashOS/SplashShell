@@ -41,8 +41,15 @@ QS_WIFI_TILE, QS_WIFI_MORE = (1050, 239), (1238, 239)
 WIFI_BACK, WIFI_SWITCH = (942, 76), (1242, 76)
 WIFI_ROWS = {"HomeNet": (1050, 130), "Cafe Free": (1050, 185), "Neighbour:5G": (1050, 240)}
 # overview: two favorites (Ghostty, Settings) + the app grid button, centered
-SEARCH = (640, 68)
-DASH = {"Ghostty": (564, 741), "Settings": (640, 741), "Apps": (716, 741)}
+# GNOME 47's overview at 1280x800 (src/layout.rs): search 44..80, dash
+# 64px icons in 80px items, 100px tall, 12px off the bottom
+SEARCH = (640, 62)
+DASH = {"Ghostty": (560, 738), "Settings": (640, 738), "Apps": (720, 738)}
+CARD = (640, 384)  # the current workspace's card (y 95..673 without thumbnails)
+# workspace thumbnails (3 workspaces): 42x26 at y 101..127, 6px apart, centered
+THUMBS = [(592, 114), (640, 114), (688, 114)]
+# the second item of a dash icon's right-click menu (Settings: Unpin)
+DASH_MENU_SECOND = (617, 651)
 
 # ---------------------------------------------------------------------------
 # guest helpers, installed into the serial shell once it is up. $SU is the
@@ -304,10 +311,12 @@ class Suite:
 
     @staticmethod
     def looks_like_desktop(s: Screen) -> bool:
-        # black top bar (white text only) over a lit wallpaper
-        bar = s.lit_fraction(80, y0=2, y1=BAR_HEIGHT - 2, step=2)
+        # the frosted top bar: the wallpaper dimmed behind it (clearly
+        # darker than the wallpaper right below), over a lit wallpaper
+        bar = s.mean_luminance(x0=120, x1=520, y0=2, y1=BAR_HEIGHT - 2)
+        under = s.mean_luminance(x0=120, x1=520, y0=BAR_HEIGHT + 2, y1=BAR_HEIGHT + 30)
         below = s.lit_fraction(20, y0=BAR_HEIGHT + 4)
-        return bar < 0.15 and s.mean_luminance(y0=0, y1=BAR_HEIGHT) < 45 and below > 0.25
+        return bar < under * 0.8 and below > 0.25
 
     def login_as(self, tile, password: str, user: str):
         """From the user list: pick `tile`, type the password, wait for the desktop."""
@@ -593,6 +602,7 @@ class Suite:
         """
         self._need_desktop()
         self.ensure_overview(False)
+        self.close_all_views()
         self.qmp.keys("ctrl", "alt", "t")
         first = self.wait_view("ghostty")
         time.sleep(1.0)
@@ -621,6 +631,145 @@ class Suite:
         self.close_view(second)
         self.close_view(first)
         wait_for(lambda: self.overview_info().get("count") == 1, 15, 0.5, "the extra workspaces to go")
+
+    def test_frosted_glass(self):
+        """Wayfire blurs behind the glass; the bar and the overview backdrop
+        show the (blurred) wallpaper instead of a flat colour."""
+        self._need_desktop()
+        plugins = self.wfipc("wayfire/get-config-option", {"option": "core/plugins"}).get("value", "")
+        assert "blur" in plugins.split(), plugins
+        self.ensure_overview(False)
+        desk = self.stable_screen(20)
+        # the top bar: translucent over the wallpaper, not one flat colour
+        # (away from the clock and the status icons)
+        bar = dict(x0=120, y0=2, x1=520, y1=30)
+        assert desk.distinct_colors(**bar) > 8, "the top bar is a flat colour"
+        # the overview's backdrop beside the cards: the blurred wallpaper
+        self.ensure_overview(True)
+        ov = self.shot("frosted-overview")
+        side = dict(x0=4, y0=300, x1=60, y1=500)
+        assert ov.distinct_colors(**side) > 8, "the overview backdrop is a flat colour"
+        # and the app grid's: the same glass over the cards
+        self.as_user("splash-shell --apps")
+        time.sleep(1.5)
+        grid = self.stable_screen(20)
+        self.shot("frosted-app-grid")
+        assert grid.distinct_colors(**side) > 8, "the app grid backdrop is a flat colour"
+        self.ensure_overview(False)
+
+    def test_hot_corner(self):
+        """Pushing the pointer into the top-left corner toggles the overview."""
+        self._need_desktop()
+        self.ensure_overview(False)
+        self.qmp.move(300, 300, W, H)
+        time.sleep(0.3)
+        self.qmp.move(0, 0, W, H)
+        wait_for(self.overview_active, 10, 0.5, "the hot corner to open the overview")
+        self.qmp.move(300, 300, W, H)
+        time.sleep(0.5)
+        self.qmp.move(0, 0, W, H)
+        wait_for(lambda: not self.overview_active(), 10, 0.5, "the hot corner to close it again")
+        self.qmp.move(640, 400, W, H)
+
+    def _two_workspaces(self):
+        """Two Ghostty windows, the second moved to workspace 2 (3 shown)."""
+        # from a clean desktop: windows a failed test left would count too
+        self.close_all_views()
+        wait_for(lambda: self.overview_info().get("count") == 1, 15, 0.5, "a single workspace")
+        self.qmp.keys("ctrl", "alt", "t")
+        first = self.wait_view("ghostty")
+        time.sleep(1.0)
+        self.qmp.keys("ctrl", "alt", "t")
+        second = wait_for(lambda: next((v for v in self.views() if "ghostty" in v.get("app-id", "").lower()
+                                        and v["id"] != first["id"]), None), 45, 1, "a second Ghostty")
+        time.sleep(1.0)
+        self.wfipc("window-rules/focus-view", {"id": second["id"]})
+        self.qmp.keys("meta_l", "shift", "pgdn")
+        wait_for(lambda: self.overview_info().get("current") == 1, 10, 0.5, "following the window")
+        wait_for(lambda: self.overview_info().get("count", 1) == 3, 15, 0.5, "used + one empty workspace (3)")
+        return first, second
+
+    def test_scroll_switches_workspaces(self):
+        """GNOME: Super+scroll on the desktop and plain scrolling in the
+        overview switch workspaces; with 3 workspaces the overview shows the
+        thumbnails, and clicking one switches to it."""
+        self._need_desktop()
+        self.ensure_overview(False)
+        first, second = self._two_workspaces()
+        # Super+scroll on the desktop
+        self.qmp.scroll_with("meta_l", 640, 400, W, H, "up")
+        wait_for(lambda: self.overview_info().get("current") == 0, 10, 0.5, "Super+scroll up -> workspace 1")
+        time.sleep(0.5)
+        self.qmp.scroll_with("meta_l", 640, 400, W, H, "down")
+        wait_for(lambda: self.overview_info().get("current") == 1, 10, 0.5, "Super+scroll down -> workspace 2")
+        # releasing Super after scrolling must not toggle the overview
+        time.sleep(1.0)
+        assert not self.overview_active(), "Super+scroll also opened the overview"
+        # in the overview: scrolling on the card
+        self.ensure_overview(True)
+        self.shot("overview-thumbnails")
+        self.qmp.scroll(*CARD, W, H, "up")
+        wait_for(lambda: self.overview_info().get("current") == 0, 10, 0.5, "scroll in the overview -> workspace 1")
+        assert self.overview_active(), "scrolling closed the overview"
+        time.sleep(0.6)
+        # the thumbnails strip: the third (empty) workspace
+        self.click(THUMBS[2], 1.0)
+        wait_for(lambda: self.overview_info().get("current") == 2, 10, 0.5, "a thumbnail click -> workspace 3")
+        assert self.overview_active(), "the thumbnail click closed the overview"
+        self.ensure_overview(False)
+        self.close_view(second)
+        self.close_view(first)
+        wait_for(lambda: self.overview_info().get("count") == 1, 15, 0.5, "the extra workspaces to go")
+
+    def test_dash_shortcuts_and_menu(self):
+        """Super+2 opens the dash's second app; right-click: Unpin / Pin."""
+        self._need_desktop()
+        self.ensure_overview(False)
+        self.qmp.keys("meta_l", "2")
+        settings = self.wait_view("splashos.settings")
+        self.stable_screen(30)
+        self.shot("settings-super-2")
+        self.close_view(settings)
+        # the right-click menu on Settings in the dash: Unpin is its 2nd item
+        self.ensure_overview(True)
+        dash = dict(x0=480, y0=690, x1=800, y1=790)
+        before = self.stable_screen(20)
+        self.qmp.click(*DASH["Settings"], W, H, button="right")
+        time.sleep(1.0)
+        menu = self.shot("dash-menu")
+        assert menu.diff_fraction(before) > 0.003, "no menu on right-click"
+        favs = "su -s /bin/sh splash -c 'cat ~/.config/splash-shell/favorites 2>/dev/null'"
+        # the menu opens above the icon: Open, then Unpin
+        self.click(DASH_MENU_SECOND)
+        wait_for(lambda: "Settings" not in self.sh.out(favs) and "ghostty" in self.sh.out(favs), 10, 0.5,
+                 "Unpin to save the favorites without Settings")
+        self.ensure_overview(True)
+        after = self.shot("dash-unpinned")
+        assert self._region_diff(before, after, dash) > 0.02, "the dash did not change"
+        # back to the defaults
+        self.sh.run("rm -f /var/home/splash/.config/splash-shell/favorites /home/splash/.config/splash-shell/favorites")
+        self.ensure_overview(False)
+
+    def test_gestures(self):
+        """Three-finger swipes (Wayfire -> --gesture-up/down): desktop ->
+        overview -> app grid, and back."""
+        self._need_desktop()
+        self.ensure_overview(False)
+        before = self.stable_screen(20)
+        self.as_user("splash-shell --gesture-up")
+        wait_for(self.overview_active, 10, 0.5, "swipe up -> overview")
+        windows = self.stable_screen(20)
+        self.as_user("splash-shell --gesture-up")
+        time.sleep(1.0)
+        grid = self.stable_screen(20)
+        assert grid.diff_fraction(windows) > 0.05, "a second swipe up did not show the app grid"
+        self.as_user("splash-shell --gesture-down")
+        time.sleep(1.0)
+        assert self.overview_active(), "swipe down on the grid closed the overview"
+        self.as_user("splash-shell --gesture-down")
+        wait_for(lambda: not self.overview_active(), 10, 0.5, "swipe down -> desktop")
+        back = self.stable_screen(20)
+        assert back.diff_fraction(before) < 0.05
 
     def test_calendar(self):
         """The clock's calendar opens, closes with Escape and opens again."""
@@ -985,6 +1134,11 @@ class Suite:
         "test_dash_and_running_apps",
         "test_terminal_shortcut",
         "test_workspaces",
+        "test_frosted_glass",
+        "test_hot_corner",
+        "test_scroll_switches_workspaces",
+        "test_dash_shortcuts_and_menu",
+        "test_gestures",
         "test_calendar",
         "test_quick_settings_audio",
         "test_quick_settings_brightness",
@@ -1002,5 +1156,7 @@ class Suite:
         "test_restart_from_login_screen",
         "test_shutdown_from_login_screen",
     ]
-    # tests later ones depend on: always run, even with -k
-    PREREQUISITES = {"test_boot_reaches_login_screen", "test_login_starts_desktop"}
+    # tests later ones depend on: always run, even with -k (the image of
+    # the day is the wallpaper the desktop checks look for)
+    PREREQUISITES = {"test_boot_reaches_login_screen", "test_image_of_the_day",
+                     "test_login_starts_desktop"}

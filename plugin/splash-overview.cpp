@@ -17,12 +17,27 @@
  * BOTTOM and WORKSPACE layers - Wayfire's own streams would also paint the
  * shell's panels into every card.
  *
+ * The backdrop is the blurred wallpaper splash-shell renders (GNOME with
+ * "Blur my Shell"): a PNG it hands over with set-backdrop, cover-scaled
+ * over each output and tinted. The cards are drawn with a rounded-corner
+ * shader (GLES); without GLES the corners are masked in the backdrop colour.
+ *
+ * Scrolling switches workspaces like GNOME: anywhere in the overview, and
+ * with the scroll_modifier (Super) held on the desktop. Middle-clicking a
+ * window in the overview closes it.
+ *
  * IPC (for splash-shell):
  *   splash-overview/open, /close, /toggle   ({} or {"output-id": N})
  *   splash-overview/info                    -> {active, current, count}
- *   splash-overview/set-layout              {x, y, width, height, gap, radius}
+ *   splash-overview/set-layout              {x, y, width, height, gap, radius,
+ *                                            thumbnails: {x, y, width, height,
+ *                                                         gap, radius, top, size}}
  *       the current card in output-local coordinates (the shell positions
- *       its search field and dash around it)
+ *       its search field and dash around it); `thumbnails`: the card and
+ *       the strip of workspace thumbnails above it, used with more than two
+ *       workspaces (GNOME)
+ *   splash-overview/set-backdrop            {path, tint: [r, g, b, a]}
+ *       the blurred wallpaper (PNG), "" for the plain background colour
  * The activation state is visible through ipc-rules'
  * plugin-activation-state-changed event (plugin "splash-overview").
  */
@@ -44,6 +59,9 @@
 #include <wayfire/view-transform.hpp>
 #include <wayfire/util.hpp>
 #include <wayfire/util/log.hpp>
+#include <wayfire/opengl.hpp>
+#include <wayfire/bindings-repository.hpp>
+#include <wayfire/output-layout.hpp>
 #include <wayfire/plugins/common/input-grab.hpp>
 #include <wayfire/plugins/common/util.hpp>
 #include <wayfire/plugins/common/cairo-util.hpp>
@@ -66,13 +84,31 @@ static constexpr int MAX_WORKSPACES = 16;
 
 /* ---- shared layout (set by the shell over IPC) ------------------------ */
 
+/* where the current workspace's card goes, its gap to the neighbours and
+ * its corner radius - once without, once with the thumbnails strip */
+struct card_mode_t
+{
+    wf::geometry_t card = {0, 0, 0, 0}; // output-local
+    int gap    = 24;
+    int radius = 22;
+};
+
 struct layout_t
 {
     bool from_shell = false;
-    wf::geometry_t card = {0, 0, 0, 0}; // output-local
-    int gap    = 28;
-    int radius = 20;
+    card_mode_t plain, thumbs;
+    int thumbs_top    = 0; // the thumbnails strip (with its padding)
+    int thumbs_height = 0;
 };
+
+/* GNOME: thumbnails show with more than this many workspaces */
+static constexpr int THUMBNAILS_THRESHOLD = 2;
+/* GNOME's .workspace-thumbnails padding/spacing, thumbnail and indicator */
+static constexpr int THUMB_PADDING = 6;
+static constexpr int THUMB_RADIUS  = 4;
+static constexpr int THUMB_INDICATOR = 3;
+static constexpr int THUMB_INDICATOR_RADIUS = 8;
+static const wf::color_t THUMB_ACCENT = {0.208, 0.518, 0.894, 1.0}; // #3584e4
 
 static layout_t& shared_layout()
 {
@@ -80,14 +116,108 @@ static layout_t& shared_layout()
     return layout;
 }
 
-/* GNOME 47 proportions when the shell has not sent its layout. */
-static wf::geometry_t default_card(wf::dimensions_t screen)
+/* ---- the backdrop: splash-shell's blurred wallpaper ------------------------ */
+
+struct backdrop_t
 {
-    int top    = 32 + 18 + 36 + 24;
-    int bottom = screen.height - (14 + 80 + 28);
-    int h = std::max(100, std::min(int(screen.height * 0.69), bottom - top));
-    int w = int(1.0 * h * screen.width / std::max(1, screen.height));
-    return {(screen.width - w) / 2, top, w, h};
+    std::unique_ptr<wf::owned_texture_t> texture;
+    wf::color_t tint = {0, 0, 0, 0};
+};
+
+static backdrop_t& shared_backdrop()
+{
+    static backdrop_t backdrop;
+    return backdrop;
+}
+
+/* The wall's (output-local) box covered by the backdrop texture: crop the
+ * image to the output's aspect, centered. */
+static wlr_fbox backdrop_source(wf::dimensions_t tex, wf::dimensions_t out)
+{
+    double s  = std::max(1.0 * out.width / std::max(1, tex.width), 1.0 * out.height / std::max(1, tex.height));
+    double sw = out.width / s, sh = out.height / s;
+    return {(tex.width - sw) / 2.0, (tex.height - sh) / 2.0, sw, sh};
+}
+
+/* ---- rounded cards (GLES) -------------------------------------------------- */
+
+static const char *card_vertex_shader = R"(
+#version 100
+attribute highp vec2 position;
+attribute highp vec2 uv_in;
+varying highp vec2 uvpos;
+uniform mat4 mvp;
+
+void main()
+{
+    gl_Position = mvp * vec4(position, 0.0, 1.0);
+    uvpos = uv_in;
+})";
+
+/* The texture (or the premultiplied `solid` colour) inside a rounded
+ * rectangle of `size` (framebuffer pixels) with corner `radius`,
+ * antialiased; rgb scaled by `dim`, everything by `alpha`. */
+static const char *card_fragment_shader = R"(
+#version 100
+@builtin_ext@
+precision highp float;
+
+@builtin@
+varying highp vec2 uvpos;
+uniform vec2 size;
+uniform float radius;
+uniform float dim;
+uniform float alpha;
+uniform vec4 solid;
+uniform float use_solid;
+
+void main()
+{
+    vec2 p = uvpos * size;
+    vec2 q = abs(p - size * 0.5) - (size * 0.5 - vec2(radius));
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    float coverage = clamp(0.5 - d, 0.0, 1.0);
+    vec4 c = use_solid > 0.5 ? solid : get_pixel(uvpos);
+    gl_FragColor = vec4(c.rgb * dim, c.a) * coverage * alpha;
+})";
+
+struct card_program_t
+{
+    OpenGL::program_t program;
+    bool compiled = false;
+    bool failed   = false;
+};
+
+static card_program_t& card_program()
+{
+    static card_program_t p;
+    return p;
+}
+
+/* GNOME 47's overview layout when the shell has not sent its own (the
+ * same numbers as splash-shell's src/layout.rs): below the 32px panel,
+ * spacing 2% of the height, the 54px search block, the dash (64px icons
+ * + 48px) at the bottom, the card in between at the screen's aspect. */
+static layout_t default_layout(wf::dimensions_t screen)
+{
+    layout_t l;
+    int below   = std::max(0, screen.height - 32);
+    int spacing = (int)std::round(below * 0.02);
+    int dash    = 64 + 48;
+    l.thumbs_top    = 32 + 54 + (int)std::round(spacing * 0.6);
+    l.thumbs_height = (int)std::round(below * 0.05);
+    for (bool thumbs : {false, true})
+    {
+        auto& m = thumbs ? l.thumbs : l.plain;
+        int top = l.thumbs_top + (thumbs ? l.thumbs_height + (int)std::round(spacing * 0.4) : 0);
+        int h   = std::max(100, screen.height - dash - spacing - top);
+        int w   = (int)std::round(1.0 * h * screen.width / std::max(1, screen.height));
+        m.card   = {(screen.width - w) / 2, top, w, h};
+        m.gap    = (int)std::clamp((screen.width - w) / 2.0 - w * 0.4, 24.0, 80.0);
+        m.radius = (int)std::round(30.0 * w / std::max(1, screen.width));
+    }
+
+    return l;
 }
 
 static double ease_out_cubic(double t)
@@ -115,7 +245,7 @@ static wf::geometry_t lerp_geometry(wf::geometry_t a, wf::geometry_t b, double t
 /* ---- a workspace stream without the shell's panels -------------------- */
 
 /* Renders one workspace like wf::workspace_stream_node_t, but only the
- * BACKGROUND, BOTTOM and WORKSPACE layers. */
+ * WORKSPACE, BOTTOM and BACKGROUND layers. */
 class card_stream_node_t : public wf::scene::node_t
 {
     class instance_t : public wf::scene::render_instance_t
@@ -141,8 +271,11 @@ class card_stream_node_t : public wf::scene::node_t
                 push_damage(damage);
             };
 
-            for (auto layer : {wf::scene::layer::BACKGROUND, wf::scene::layer::BOTTOM,
-                wf::scene::layer::WORKSPACE})
+            // front to back, like the scenegraph: instructions are
+            // scheduled top first, and an opaque wallpaper scheduled before
+            // the windows would take all the damage (no windows in the card)
+            for (auto layer : {wf::scene::layer::WORKSPACE, wf::scene::layer::BOTTOM,
+                wf::scene::layer::BACKGROUND})
             {
                 auto onode = self->output->node_for_layer(layer);
                 if (!onode || !onode->is_enabled())
@@ -260,6 +393,7 @@ struct wall_state_t
     int current     = 0;
     wf::color_t background = {0.051, 0.078, 0.141, 1.0}; // #0d1424
     double neighbour_dim   = 0.80;
+    std::vector<wf::geometry_t> thumbs; // workspace thumbnails, output-local
     /* resolution of the workspace buffers relative to the output: cards are
      * only ever shown at about the card scale, so rendering them larger
      * just costs time (a lot of it on software rendering) */
@@ -298,6 +432,13 @@ class card_wall_node_t : public wf::scene::node_t
                     {
                         auto box = wlr_box_from_pixman_box(rect) + wf::origin(self->ws_rect(i));
                         screen |= wf::scale_box(self->state->viewport, self->get_bounding_box(), box);
+                    }
+
+                    // the workspace's thumbnail shows the same buffer
+                    auto origin = wf::origin(self->get_bounding_box());
+                    for (auto& t : self->state->thumbs)
+                    {
+                        screen |= t + origin;
                     }
 
                     push_damage(screen);
@@ -353,6 +494,21 @@ class card_wall_node_t : public wf::scene::node_t
 
             auto out = wf::geometry_to_fbox(self->get_bounding_box());
             auto vp  = wf::geometry_to_fbox(st.viewport);
+
+            auto& backdrop = shared_backdrop();
+            if (backdrop.texture && backdrop.texture->get_texture().texture)
+            {
+                auto tex = backdrop.texture->get_texture();
+                tex.source_box  = backdrop_source(backdrop.texture->get_size(),
+                    wf::dimensions(self->get_bounding_box()));
+                tex.filter_mode = WLR_SCALE_FILTER_BILINEAR;
+                data.pass->add_texture(tex, data.target, out, data.damage);
+                if (backdrop.tint.a > 0)
+                {
+                    data.pass->add_rect(backdrop.tint, data.target, out, data.damage);
+                }
+            }
+
             for (size_t i = 0; i < self->streams.size(); i++)
             {
                 auto box = wf::geometry_to_fbox(self->ws_rect(i));
@@ -362,17 +518,39 @@ class card_wall_node_t : public wf::scene::node_t
                     continue;
                 }
 
+                double dim = ((int)i != st.current) ? lerp(1.0, st.neighbour_dim, st.progress) : 1.0;
+                double radius = st.radius * st.progress;
+                if (self->render_rounded(data, self->buffers[i].get_texture(), geometry, radius, dim))
+                {
+                    continue;
+                }
+
                 auto tex = wf::texture_t{self->buffers[i].get_texture()};
                 tex.filter_mode = WLR_SCALE_FILTER_BILINEAR;
                 data.pass->add_texture(tex, data.target, geometry, data.damage);
 
-                if ((int)i != st.current)
+                if (dim < 1.0)
                 {
-                    double dim = lerp(1.0, st.neighbour_dim, st.progress);
                     data.pass->add_rect({0, 0, 0, 1.0 - dim}, data.target, geometry, data.damage);
                 }
 
-                self->add_corners(data, geometry, st.radius * st.progress);
+                self->add_corners(data, geometry, radius);
+            }
+
+            // GNOME's workspace thumbnails above the card, the current one
+            // framed in the accent colour; they fade with the overview
+            for (size_t i = 0; i < st.thumbs.size() && i < self->streams.size(); i++)
+            {
+                auto t = wf::geometry_to_fbox(st.thumbs[i] + wf::origin(self->get_bounding_box()));
+                if ((int)i == st.current)
+                {
+                    double b = THUMB_INDICATOR;
+                    wlr_fbox frame = {t.x - b, t.y - b, t.width + 2 * b, t.height + 2 * b};
+                    self->render_rounded(data, self->buffers[i].get_texture(), frame,
+                        THUMB_INDICATOR_RADIUS, 1.0, st.progress, THUMB_ACCENT);
+                }
+
+                self->render_rounded(data, self->buffers[i].get_texture(), t, THUMB_RADIUS, 1.0, st.progress);
             }
         }
 
@@ -442,6 +620,58 @@ class card_wall_node_t : public wf::scene::node_t
         corner_tex = std::make_unique<wf::owned_texture_t>(surface);
         cairo_surface_destroy(surface);
         corner_tex_radius = radius;
+    }
+
+    /* Draw a card through the rounded-corner shader. False without GLES
+     * (or when the shader failed): the caller falls back to corner masks. */
+    bool render_rounded(const wf::scene::render_instruction_t& data, wlr_texture *texture,
+        wlr_fbox card, double radius, double dim, double alpha = 1.0,
+        std::optional<wf::color_t> solid = {})
+    {
+        auto& cp = card_program();
+        if (cp.failed || !texture)
+        {
+            return false;
+        }
+
+        return data.pass->custom_gles_subpass([&]
+        {
+            if (!cp.compiled)
+            {
+                cp.program.compile(card_vertex_shader, card_fragment_shader);
+                cp.compiled = true;
+            }
+
+            auto tex = wf::gles_texture_t{texture};
+            cp.program.use(tex.type);
+            cp.program.set_active_texture(tex);
+
+            const float x1 = card.x, y1 = card.y, x2 = card.x + card.width, y2 = card.y + card.height;
+            const float pos[] = {x1, y2, x2, y2, x2, y1, x1, y1};
+            const float uv[]  = {0, 0, 1, 0, 1, 1, 0, 1};
+            cp.program.attrib_pointer("position", 2, 0, pos);
+            cp.program.attrib_pointer("uv_in", 2, 0, uv);
+            cp.program.uniformMatrix4f("mvp", wf::gles::render_target_orthographic_projection(data.target));
+            float scale = data.target.scale;
+            cp.program.uniform2f("size", card.width * scale, card.height * scale);
+            cp.program.uniform1f("radius", std::min<double>(radius, std::min(card.width, card.height) / 2) * scale);
+            cp.program.uniform1f("dim", dim);
+            cp.program.uniform1f("alpha", alpha);
+            auto c = solid.value_or(wf::color_t{0, 0, 0, 0});
+            cp.program.uniform4f("solid", glm::vec4(c.r * c.a, c.g * c.a, c.b * c.a, c.a));
+            cp.program.uniform1f("use_solid", solid ? 1.0 : 0.0);
+
+            GL_CALL(glEnable(GL_BLEND));
+            GL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));
+            for (const auto& box : data.damage)
+            {
+                wf::gles::render_target_logic_scissor(data.target, wlr_box_from_pixman_box(box));
+                GL_CALL(glDrawArrays(GL_TRIANGLE_FAN, 0, 4));
+            }
+
+            GL_CALL(glDisable(GL_SCISSOR_TEST));
+            cp.program.deactivate();
+        });
     }
 
     /* Cover the card's four corners with quarter masks of radius r. */
@@ -596,6 +826,14 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
     wf::option_wrapper_t<int> duration_ms{"splash-overview/duration"};
     wf::option_wrapper_t<wf::color_t> background{"splash-overview/background"};
     wf::option_wrapper_t<double> neighbour_dim{"splash-overview/neighbour_dim"};
+    wf::option_wrapper_t<wf::keybinding_t> scroll_modifier{"splash-overview/scroll_modifier"};
+    wf::option_wrapper_t<wf::activatorbinding_t> workspace_left{"splash-overview/workspace_left"};
+    wf::option_wrapper_t<wf::activatorbinding_t> workspace_right{"splash-overview/workspace_right"};
+
+    /* scrolling: one workspace per wheel notch / per stretch of touchpad
+     * scrolling, then a pause so one flick does not race through them */
+    double scroll_acc = 0;
+    std::chrono::steady_clock::time_point last_scroll_switch;
 
     wf::shared_data::ref_ptr_t<wf::move_drag::core_drag_t> drag_helper;
     std::unique_ptr<wf::input_grab_t> input_grab;
@@ -604,6 +842,13 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
     bool active  = false;
     bool closing = false;
+
+    /* an open that came while another plugin held the output (vswitch
+     * sliding to a workspace, a window being moved): retried until it lets
+     * go, as GNOME never drops a Super press */
+    wf::wl_timer<true> pending_open;
+    std::chrono::steady_clock::time_point pending_since;
+    static constexpr int PENDING_OPEN_MS = 1500;
     bool button_pressed = false;
     wf::pointf_t press_position;
     wayfire_toplevel_view focus_on_close = nullptr;
@@ -635,11 +880,18 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         wf::get_core().connect(&on_view_mapped);
         wf::get_core().connect(&on_view_unmapped);
         output->wset()->connect(&on_grid_changed);
+        wf::get_core().bindings->add_axis(scroll_modifier, &on_modifier_scroll);
+        output->add_activator(workspace_left, &on_workspace_left);
+        output->add_activator(workspace_right, &on_workspace_right);
         schedule_normalize();
     }
 
     void fini() override
     {
+        wf::get_core().bindings->rem_binding(&on_modifier_scroll);
+        output->rem_binding(&on_workspace_left);
+        output->rem_binding(&on_workspace_right);
+        pending_open.disconnect();
         if (active)
         {
             finalize();
@@ -665,15 +917,55 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
     /* ---- geometry ---------------------------------------------------------- */
 
-    wf::geometry_t card_rect()
+    layout_t current_layout()
     {
         auto& l = shared_layout();
-        if (l.from_shell && (l.card.width > 0))
+        if (l.from_shell && (l.plain.card.width > 0))
         {
-            return l.card;
+            return l;
         }
 
-        return default_card(output->get_screen_size());
+        return default_layout(output->get_screen_size());
+    }
+
+    bool show_thumbs()
+    {
+        return ws_count() > THUMBNAILS_THRESHOLD;
+    }
+
+    card_mode_t card_mode()
+    {
+        auto l = current_layout();
+        return show_thumbs() ? l.thumbs : l.plain;
+    }
+
+    wf::geometry_t card_rect()
+    {
+        return card_mode().card;
+    }
+
+    /* GNOME's workspace thumbnails, output-local: a centered row */
+    std::vector<wf::geometry_t> thumbs_rects()
+    {
+        std::vector<wf::geometry_t> rects;
+        if (!show_thumbs())
+        {
+            return rects;
+        }
+
+        auto l    = current_layout();
+        auto size = output->get_screen_size();
+        int th    = std::max(8, l.thumbs_height - 2 * THUMB_PADDING);
+        int tw    = (int)std::round(1.0 * th * size.width / std::max(1, size.height));
+        int n     = ws_count();
+        int total = n * tw + (n - 1) * THUMB_PADDING;
+        int x     = (size.width - total) / 2;
+        for (int i = 0; i < n; i++)
+        {
+            rects.push_back({x + i * (tw + THUMB_PADDING), l.thumbs_top + THUMB_PADDING, tw, th});
+        }
+
+        return rects;
     }
 
     double card_scale()
@@ -683,7 +975,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
     int gap_wall()
     {
-        return (int)std::round(shared_layout().gap / std::max(0.05, card_scale()));
+        return (int)std::round(card_mode().gap / std::max(0.05, card_scale()));
     }
 
     wf::geometry_t ws_rect(int i)
@@ -812,8 +1104,28 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         {
             if (!output->activate_plugin(&grab_interface))
             {
-                return false;
+                if (pending_open.is_connected())
+                {
+                    return true;
+                }
+
+                /* busy (another plugin's grab): try again for a moment */
+                pending_since = std::chrono::steady_clock::now();
+                pending_open.set_timeout(30, [=] ()
+                {
+                    if (output->can_activate_plugin(&grab_interface))
+                    {
+                        open();
+                        return false;
+                    }
+
+                    return std::chrono::steady_clock::now() - pending_since <
+                           std::chrono::milliseconds(PENDING_OPEN_MS);
+                });
+                return true;
             }
+
+            pending_open.disconnect();
 
             active = true;
             input_grab->grab_input(wf::scene::layer::WORKSPACE);
@@ -831,6 +1143,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
     void close(wayfire_toplevel_view focus = nullptr)
     {
+        pending_open.disconnect();
         if (!active || closing)
         {
             return;
@@ -844,7 +1157,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
     void toggle()
     {
-        if (is_active())
+        if (is_active() || pending_open.is_connected())
         {
             close();
         } else
@@ -974,7 +1287,8 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         }
 
         state.gap_wall   = gap_wall();
-        state.radius     = shared_layout().radius;
+        state.radius     = card_mode().radius;
+        state.thumbs     = thumbs_rects();
         state.background = background;
         state.neighbour_dim = neighbour_dim;
         state.buffer_scale  = std::clamp(card_scale(), 0.5, 1.0);
@@ -1011,8 +1325,125 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         return {c.x - og.x, c.y - og.y};
     }
 
+    /* Scroll by `delta` (either axis): switch one workspace when it adds
+     * up to a step. In the overview the cards slide, on the desktop vswitch
+     * animates the switch. */
+    void scroll(const wlr_pointer_axis_event& ev)
+    {
+        auto now = std::chrono::steady_clock::now();
+        if (now - last_scroll_switch < std::chrono::milliseconds(220))
+        {
+            scroll_acc = 0;
+            return;
+        }
+
+        scroll_acc += ev.delta;
+        double step = (ev.source == WL_POINTER_AXIS_SOURCE_WHEEL) ? 1.0 : 40.0;
+        if (std::abs(scroll_acc) < step)
+        {
+            return;
+        }
+
+        int target = std::clamp(current_ws() + (scroll_acc > 0 ? 1 : -1), 0, ws_count() - 1);
+        scroll_acc = 0;
+        last_scroll_switch = now;
+        if (target == current_ws())
+        {
+            return;
+        }
+
+        if (is_active())
+        {
+            switch_to(target);
+            return;
+        }
+
+        wf::workspace_change_request_signal req;
+        req.output = output;
+        req.old_viewport = output->wset()->get_current_workspace();
+        req.new_viewport = {target, req.old_viewport.y};
+        req.carried_out  = false;
+        output->emit(&req);
+        if (!req.carried_out)
+        {
+            output->wset()->set_workspace(req.new_viewport);
+        }
+    }
+
+    /* vswitch's keys in the overview: vswitch cannot take the output while
+     * the overview holds it, so the cards slide here instead. On the desktop
+     * these do nothing and vswitch (same keys) switches. */
+    bool switch_by_key(int delta)
+    {
+        if (!is_active() || closing)
+        {
+            return false;
+        }
+
+        int target = std::clamp(current_ws() + delta, 0, ws_count() - 1);
+        if (target != current_ws())
+        {
+            switch_to(target);
+        }
+
+        return true;
+    }
+
+    wf::activator_callback on_workspace_left = [=] (auto)
+    {
+        return switch_by_key(-1);
+    };
+
+    wf::activator_callback on_workspace_right = [=] (auto)
+    {
+        return switch_by_key(1);
+    };
+
+    /* Super+scroll on the desktop (the overview has its own grab) */
+    wf::axis_callback on_modifier_scroll = [=] (wlr_pointer_axis_event *ev)
+    {
+        auto cursor = wf::get_core().get_cursor_position();
+        if (wf::get_core().output_layout->get_output_at(cursor.x, cursor.y) != output)
+        {
+            return false;
+        }
+
+        if (is_active())
+        {
+            return false;
+        }
+
+        scroll(*ev);
+        return true;
+    };
+
+    void handle_pointer_axis(const wlr_pointer_axis_event& ev) override
+    {
+        if (is_active() && !drag_helper->view)
+        {
+            scroll(ev);
+        }
+    }
+
     void handle_pointer_button(const wlr_pointer_button_event& ev) override
     {
+        if ((ev.button == BTN_MIDDLE) && is_active() &&
+            (ev.state == WL_POINTER_BUTTON_STATE_RELEASED))
+        {
+            // GNOME: middle-click closes a window in the overview
+            auto local = local_cursor();
+            auto ws    = workspace_at(local);
+            if (ws.has_value() && (*ws == current_ws()))
+            {
+                if (auto view = wf::find_output_view_at(output, to_current_ws(local)))
+                {
+                    view->close();
+                }
+            }
+
+            return;
+        }
+
         if ((ev.button != BTN_LEFT) || !is_active())
         {
             return;
@@ -1078,6 +1509,17 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
     void click(wf::pointf_t local)
     {
+        for (size_t i = 0; i < state.thumbs.size(); i++)
+        {
+            auto t = state.thumbs[i];
+            if ((local.x >= t.x - THUMB_INDICATOR) && (local.x < t.x + t.width + THUMB_INDICATOR) &&
+                (local.y >= t.y - THUMB_INDICATOR) && (local.y < t.y + t.height + THUMB_INDICATOR))
+            {
+                switch_to((int)i);
+                return;
+            }
+        }
+
         auto ws = workspace_at(local);
         if (!ws.has_value())
         {
@@ -1206,17 +1648,20 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             return u;
         };
 
-        // remove empty workspaces in the middle (not the one we are on)
+        // remove the empty workspaces (not the one we are on) that have a
+        // kept one after them - used, or the current one: like GNOME, being
+        // on the trailing empty workspace while the others empty out leaves
+        // just that one
         auto u = used();
         for (int i = count - 2; i >= 0; i--)
         {
-            bool later_used = false;
+            bool later_kept = false;
             for (int j = i + 1; j < count; j++)
             {
-                later_used |= u[j];
+                later_kept |= u[j] || (j == cur);
             }
 
-            if (u[i] || (i == cur) || !later_used)
+            if (u[i] || (i == cur) || !later_kept)
             {
                 continue;
             }
@@ -1365,23 +1810,74 @@ class splash_overview_global_t : public wf::plugin_interface_t,
     wf::ipc::method_callback ipc_set_layout = [=] (wf::json_t data)
     {
         auto& l = shared_layout();
-        l.card = {
-            (int)wf::ipc::json_get_int64(data, "x"),
-            (int)wf::ipc::json_get_int64(data, "y"),
-            (int)wf::ipc::json_get_int64(data, "width"),
-            (int)wf::ipc::json_get_int64(data, "height"),
-        };
-        if (data.has_member("gap") && data["gap"].is_int())
+        auto mode_from = [] (wf::json_t m, card_mode_t& out)
         {
-            l.gap = (int)data["gap"];
-        }
+            out.card = {
+                (int)wf::ipc::json_get_int64(m, "x"),
+                (int)wf::ipc::json_get_int64(m, "y"),
+                (int)wf::ipc::json_get_int64(m, "width"),
+                (int)wf::ipc::json_get_int64(m, "height"),
+            };
+            if (m.has_member("gap") && m["gap"].is_int())
+            {
+                out.gap = (int)m["gap"];
+            }
 
-        if (data.has_member("radius") && data["radius"].is_int())
+            if (m.has_member("radius") && m["radius"].is_int())
+            {
+                out.radius = (int)m["radius"];
+            }
+        };
+        mode_from(data, l.plain);
+        l.thumbs = l.plain;
+        if (data.has_member("thumbnails") && data["thumbnails"].is_object())
         {
-            l.radius = (int)data["radius"];
+            auto t = data["thumbnails"];
+            mode_from(t, l.thumbs);
+            l.thumbs_top    = (int)wf::ipc::json_get_int64(t, "top");
+            l.thumbs_height = (int)wf::ipc::json_get_int64(t, "size");
         }
 
         l.from_shell = true;
+        return wf::ipc::json_ok();
+    };
+
+    wf::ipc::method_callback ipc_set_backdrop = [=] (wf::json_t data)
+    {
+        auto& b = shared_backdrop();
+        std::string path = data.has_member("path") && data["path"].is_string() ?
+            (std::string)data["path"] : std::string{};
+        if (data.has_member("tint") && data["tint"].is_array() && (data["tint"].size() == 4))
+        {
+            auto t = data["tint"];
+            double c[4];
+            for (size_t i = 0; i < 4; i++)
+            {
+                c[i] = t[i].is_double() ? (double)t[i] : (double)(int64_t)t[i];
+            }
+
+            b.tint = wf::color_t{c[0], c[1], c[2], c[3]};
+        }
+
+        b.texture = nullptr;
+        if (!path.empty())
+        {
+            auto surface = cairo_image_surface_create_from_png(path.c_str());
+            if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS)
+            {
+                cairo_surface_destroy(surface);
+                return wf::ipc::json_error("cannot read " + path);
+            }
+
+            b.texture = std::make_unique<wf::owned_texture_t>(surface);
+            cairo_surface_destroy(surface);
+        }
+
+        for (auto& [output, inst] : output_instance)
+        {
+            output->render->damage_whole();
+        }
+
         return wf::ipc::json_ok();
     };
 
@@ -1394,6 +1890,7 @@ class splash_overview_global_t : public wf::plugin_interface_t,
         ipc_repo->register_method("splash-overview/toggle", ipc_toggle);
         ipc_repo->register_method("splash-overview/info", ipc_info);
         ipc_repo->register_method("splash-overview/set-layout", ipc_set_layout);
+        ipc_repo->register_method("splash-overview/set-backdrop", ipc_set_backdrop);
     }
 
     void fini() override
@@ -1403,7 +1900,14 @@ class splash_overview_global_t : public wf::plugin_interface_t,
         ipc_repo->unregister_method("splash-overview/toggle");
         ipc_repo->unregister_method("splash-overview/info");
         ipc_repo->unregister_method("splash-overview/set-layout");
+        ipc_repo->unregister_method("splash-overview/set-backdrop");
         fini_output_tracking();
+        shared_backdrop().texture = nullptr;
+        wf::gles::run_in_context_if_gles([&]
+        {
+            card_program().program.free_resources();
+            card_program().compiled = false;
+        });
     }
 };
 } // namespace splash

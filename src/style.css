@@ -12,8 +12,6 @@ window.osd-window { background: none; }
 .qs-battery { padding-left: 6px; font-weight: 600; }
 
 /* ---- overview ---------------------------------------------------------- */
-.overview-backdrop { transition: background-color 200ms ease; }
-.overview-backdrop.dimmed { background-color: alpha(#0d1424, 0.97); } /* = OVERVIEW_BG, splash-overview/background */
 
 .show-apps image { -gtk-icon-size: 32px; }
 
@@ -22,7 +20,14 @@ button.peek {
   background: none;
   border: none;
   box-shadow: none;
-  border-radius: 20px;
+  border-radius: 22px;
   padding: 0;
 }
 button.peek:hover { background-color: alpha(white, 0.06); }
+
+/* the frosted backdrop of the app grid and search: the blurred wallpaper
+ * (Overview::set_backdrop) fades in over the workspace cards; solid navy
+ * until the blur is ready */
+.overview-backdrop { opacity: 0; transition: opacity 250ms ease; }
+.overview-backdrop.dimmed { opacity: 1; }
+.overview-backdrop.solid { background-color: #0d1424; } /* = OVERVIEW_BG */

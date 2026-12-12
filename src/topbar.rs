@@ -2,8 +2,9 @@
 //! indicator (a pill for the current workspace, dots for the others) on the
 //! left, the clock (calendar popover) in the middle, the system status
 //! button (quick settings: network, volume, brightness, battery, power) on
-//! the right. Opaque on the desktop, transparent over the overview's
-//! backdrop.
+//! the right. A frosted strip on the desktop (Wayfire blurs what is behind
+//! it), transparent over the overview's backdrop. Pushing the pointer into
+//! the top-left corner opens the overview (Wayfire's hotspot, wayfire.ini).
 
 use crate::adwx::WorkspaceIndicator;
 use crate::motion::Motion;
@@ -19,6 +20,7 @@ pub struct TopBar {
     pub activities: gtk::Button,
     pub motion: Motion,
     pub quick: Rc<QuickSettings>,
+    clock_button: gtk::MenuButton,
     indicator: WorkspaceIndicator,
     bar: gtk::CenterBox,
 }
@@ -44,6 +46,16 @@ impl TopBar {
     pub fn set_monitor(&self, monitor: &gdk::Monitor) {
         self.window.set_monitor(Some(monitor));
         self.window.present();
+    }
+
+    /// Super+V (GNOME: the notification list / calendar).
+    pub fn toggle_calendar(&self) {
+        toggle_menu(&self.clock_button);
+    }
+
+    /// Super+S (GNOME: the quick settings).
+    pub fn toggle_quick_settings(&self) {
+        toggle_menu(&self.quick.button);
     }
 
     /// Scrolling on the workspace indicator switches workspace.
@@ -90,8 +102,25 @@ pub fn new(app: &adw::Application, monitor: &gdk::Monitor, osd: Rc<Osd>) -> TopB
     // ---- clock --------------------------------------------------------
     let clock = gtk::Label::new(None);
     let calendar = gtk::Calendar::new();
-    let cal_popover = gtk::Popover::new();
-    cal_popover.set_child(Some(&calendar));
+    // GNOME's date menu: today's weekday and date above the calendar
+    let date = gtk::Label::builder().xalign(0.0).build();
+    date.add_css_class("calendar-date");
+    let cal_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    cal_box.append(&date);
+    cal_box.append(&calendar);
+    let cal_popover = gtk::Popover::builder().has_arrow(false).build();
+    cal_popover.add_css_class("glass");
+    cal_popover.set_child(Some(&cal_box));
+    {
+        // opening it goes back to today
+        let (calendar, date) = (calendar.clone(), date.clone());
+        cal_popover.connect_show(move |_| {
+            if let Ok(now) = glib::DateTime::now_local() {
+                calendar.select_day(&now);
+                date.set_text(&now.format("%A\n%B %-d %Y").map(|s| s.to_string()).unwrap_or_default());
+            }
+        });
+    }
     let clock_button = gtk::MenuButton::builder()
         .child(&clock)
         .popover(&cal_popover)
@@ -101,7 +130,8 @@ pub fn new(app: &adw::Application, monitor: &gdk::Monitor, osd: Rc<Osd>) -> TopB
         let clock = clock.clone();
         move || {
             if let Ok(now) = glib::DateTime::now_local() {
-                clock.set_text(&now.format("%-d %b  %H:%M").map(|s| s.to_string()).unwrap_or_default());
+                // GNOME's default: "Dec 11  21:30"
+                clock.set_text(&now.format("%b %-d  %H:%M").map(|s| s.to_string()).unwrap_or_default());
             }
         }
     };
@@ -122,9 +152,17 @@ pub fn new(app: &adw::Application, monitor: &gdk::Monitor, osd: Rc<Osd>) -> TopB
     let motion = Motion::new(&bar);
     window.set_child(Some(&motion));
 
-    let topbar = TopBar { window, activities, motion, quick, indicator, bar };
+    let topbar = TopBar { window, activities, motion, quick, clock_button, indicator, bar };
     topbar.set_workspaces(0, 1);
     topbar
+}
+
+fn toggle_menu(button: &gtk::MenuButton) {
+    if button.popover().is_some_and(|p| p.is_visible()) {
+        button.popdown();
+    } else {
+        button.popup();
+    }
 }
 
 fn system_action(action: &str) {

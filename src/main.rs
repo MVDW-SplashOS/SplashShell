@@ -80,7 +80,7 @@ impl Shell {
         wayfire::set_output(primary.connector().as_deref());
         let g = primary.geometry();
         if self.overview.uses_plugin() {
-            wayfire::overview::set_layout(layout::card(g.width(), g.height()));
+            wayfire::overview::set_layout(g.width(), g.height());
         } else {
             wayfire::set_options(serde_json::json!({
                 "scale/outer_margin": layout::scale_margin(g.width(), g.height()).to_string(),
@@ -169,6 +169,18 @@ fn main() -> glib::ExitCode {
                 match args.get(1).map(String::as_str) {
                     Some("--overview") => shell.overview.toggle(),
                     Some("--apps") => shell.overview.toggle_apps(),
+                    // touchpad (Wayfire swipe bindings) and keyboard
+                    // shortcuts, GNOME's
+                    Some("--gesture-up") => shell.overview.gesture_up(),
+                    Some("--gesture-down") => shell.overview.gesture_down(),
+                    Some("--search") => shell.overview.open_search(),
+                    Some("--dash") => {
+                        if let Some(n) = args.get(2).and_then(|n| n.parse().ok()) {
+                            shell.overview.activate_dash(n);
+                        }
+                    }
+                    Some("--calendar") => shell.bar.toggle_calendar(),
+                    Some("--quick-settings") => shell.bar.toggle_quick_settings(),
                     // media keys (Wayfire [command] bindings)
                     Some("--volume-up") => shell.quick.volume_up(),
                     Some("--volume-down") => shell.quick.volume_down(),
@@ -228,6 +240,19 @@ fn start(app: &adw::Application) {
     bar.window.present();
 
     let overview = overview::Overview::new(app, &primary);
+    {
+        // the frosted backdrop: the app grid's, and the plugin's (a PNG it
+        // loads) behind the workspace cards
+        let ov = overview.clone();
+        backgrounds.connect_blurred(move |texture| {
+            ov.set_backdrop(texture);
+            let path = wallpaper::backdrop_path();
+            match texture.save_to_png(&path) {
+                Ok(()) => wayfire::overview::set_backdrop(&path, background::BACKDROP_TINT),
+                Err(e) => eprintln!("splash-shell: cannot write {}: {e}", path.display()),
+            }
+        });
+    }
     let shell = Rc::new(Shell {
         overview: overview.clone(),
         quick: bar.quick.clone(),

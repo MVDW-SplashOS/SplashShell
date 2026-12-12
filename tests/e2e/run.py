@@ -40,7 +40,7 @@ def main() -> int:
     ap.add_argument("--initrd", type=Path, help="initramfs to boot (with --kernel)")
     ap.add_argument("--out", type=Path, default=Path("e2e-out"))
     ap.add_argument("-k", dest="pattern", help="only run tests whose name contains this "
-                    "(the boot and login tests always run)")
+                    "(the boot, wallpaper and login tests always run)")
     ap.add_argument("--memory", default="4096")
     ap.add_argument("--cpus", type=int, default=4)
     ap.add_argument("--coverage-dir", type=Path, help="coverage run (tests/e2e/coverage.sh): dir with "
