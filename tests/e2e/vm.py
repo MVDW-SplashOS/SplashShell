@@ -324,6 +324,18 @@ class Shell:
         self.run("true", timeout=10)
         self.run("true", timeout=10)
 
+    def resync(self, timeout: float = 30):
+        """After a suspend: the port drops characters around the wake-up, so
+        a line can arrive in pieces. Ctrl-C clears it; probe until an answer."""
+        deadline = time.monotonic() + timeout
+        while True:
+            self.n += 1
+            self._send(f"\x03\necho ready$(({self.n}+1000000))\n")
+            if self._expect(f"ready{self.n + 1000000}".encode(), 2):
+                return
+            if time.monotonic() > deadline:
+                raise TimeoutError("the serial shell did not come back after the suspend")
+
     def _expect(self, needle: bytes, timeout: float) -> bool:
         self.buf = b""
         deadline = time.monotonic() + timeout

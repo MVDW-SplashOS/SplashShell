@@ -93,7 +93,9 @@ n, = struct.unpack("=I", rd(4)); print(rd(n).decode())
 
 # After every boot: the host share (fixtures in, coverage profiles out),
 # the fixtures, and - in coverage runs - the instrumented binary. Then the
-# login screen restarts, so it sees the second account and the binary.
+# login screen restarts, so it sees the second account and the binary. The
+# binary runs from a copy: the share does not survive a suspend (below), and
+# a program loaded from it would freeze at its next page fault.
 GUEST_SETUP = r"""
 mkdir -p /run/e2e-share
 mountpoint -q /run/e2e-share || \
@@ -101,11 +103,39 @@ mountpoint -q /run/e2e-share || \
 rm -rf /run/e2e && cp -r /run/e2e-share/fixtures /run/e2e
 bash /run/e2e/setup.sh
 if [ -e /run/e2e-share/splash-shell ]; then
-    mkdir -p /run/splash-coverage
+    mkdir -p -m 1777 /run/splash-coverage
     mountpoint -q /run/splash-coverage || mount --bind /run/e2e-share /run/splash-coverage
-    mountpoint -q /usr/bin/splash-shell || mount --bind /run/e2e-share/splash-shell /usr/bin/splash-shell
+    mountpoint -q /usr/bin/splash-shell || {
+        install -m755 /run/e2e-share/splash-shell /run/e2e-splash-shell
+        mount --bind /run/e2e-splash-shell /usr/bin/splash-shell
+    }
 fi
 systemctl restart greetd
+"""
+
+# Linux's virtio-9p has no suspend support: after a resume every access to
+# the share hangs forever, and so does the unmount at shutdown. So the share
+# is taken away before a suspend and connected again after it. Meanwhile
+# profiles land in the directory under the mount (they are cumulative).
+SHARE_DETACH = r"""
+for m in /run/splash-coverage /run/e2e-share; do
+    for i in $(seq 50); do
+        mountpoint -q $m || break
+        umount $m 2>/dev/null || sleep 0.1
+    done
+    ! mountpoint -q $m || { echo "$m is busy"; exit 1; }
+done
+d=/sys/bus/virtio/drivers/9pnet_virtio
+for v in $d/virtio*; do basename $v; done > /run/e2e-share.dev
+while read -r v; do echo $v > $d/unbind; done < /run/e2e-share.dev
+"""
+SHARE_ATTACH = r"""
+while read -r v; do echo $v > /sys/bus/virtio/drivers/9pnet_virtio/bind; done < /run/e2e-share.dev
+mount -t 9p -o trans=virtio,version=9p2000.L,msize=524288 splashe2e /run/e2e-share
+if [ -e /run/e2e-share/splash-shell ]; then
+    find /run/splash-coverage -name '*.profraw' -exec cp {} /run/e2e-share/ \;
+    mount --bind /run/e2e-share /run/splash-coverage
+fi
 """
 
 FIXTURES = Path(__file__).resolve().parent / "guest"
@@ -343,6 +373,12 @@ class Suite:
         wait_for(lambda: self.sh.ok("systemctl is-active -q greetd"), 60, 1, "greetd active")
         self.sh.run(GUEST_SETUP, timeout=90, check=True)
 
+    def ensure_login_screen(self):
+        """With -k, the test that logs out may not have run: do it here."""
+        if not self.sh.out("greeter_pid"):
+            self.sh.run("loginctl terminate-user splash guest2 2>/dev/null", timeout=30)
+            self.wait_login_screen()
+
     def flush_coverage(self):
         """Every splash-shell writes its profile when it exits."""
         if not self.coverage or self.powered_off:
@@ -434,13 +470,16 @@ class Suite:
         Wayfire but not the shell, and the old login session hangs on exit
         (QEMU virtio-gpu). So this runs late, right before a restart.
         """
+        self.ensure_login_screen()
+        self.sh.run("(" + SHARE_DETACH + ")", timeout=30, check=True)
         self.click(GREETER_SLEEP, 0.5)
         wait_for(lambda: self.qmp.execute("query-status")["status"] == "suspended", 20, 0.5,
                  "the VM to suspend")
         time.sleep(1)
         self.qmp.execute("system_wakeup")
         wait_for(lambda: self.qmp.execute("query-status")["status"] == "running", 20, 0.5, "wake-up")
-        self.sh.run("true", timeout=30)  # the serial shell survived the suspend
+        self.sh.resync()  # the serial shell survived the suspend
+        self.sh.run("(" + SHARE_ATTACH + ")", timeout=30, check=True)
         self.stable_screen(30, "the login screen after wake-up", self.looks_like_login_screen)
         self.shot("login-after-sleep")
         pid = self.sh.out("greeter_pid")
@@ -999,6 +1038,8 @@ class Suite:
                  "the demo login")
         wait_for(lambda: not self.sh.ok("pgrep -u splash -f 'splash-shell --greeter'"), 15, 0.5,
                  "the demo login screen to exit")
+        # its dark window still fades out, which looks like an open popover
+        self.stable_screen(20)
 
     def test_shell_did_not_crash(self):
         self._need_desktop()
@@ -1076,6 +1117,7 @@ class Suite:
     # restart and shut down from the login screen
 
     def test_restart_from_login_screen(self):
+        self.ensure_login_screen()
         boot_id = self.sh.out("cat /proc/sys/kernel/random/boot_id")
         self.click(GREETER_RESTART, 0.5)
 
@@ -1115,6 +1157,7 @@ class Suite:
             raise Skip("no login screen after the restart")
         if "serial_after_restart" not in self.facts:
             self.collect_guest_logs()
+        self.ensure_login_screen()
         self.click(GREETER_SHUTDOWN, 0.5)
         wait_for(lambda: not self.vm.alive(), 240, 1, "the VM to power off")
         self.powered_off = True
