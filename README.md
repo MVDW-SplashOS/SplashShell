@@ -62,7 +62,8 @@ like GNOME. The same binary is also the login screen
   or `Ctrl+Alt+Left/Right` switch, in the overview too, with `Shift` the
   window moves along.
 - **Monitors** - like GNOME: the background on every monitor, the top
-  bar, overview and on-screen display on the primary (the first one).
+  bar, overview and on-screen display on the primary, which is chosen in
+  Settings (the `splash-displays` plugin knows it; without it, the first).
   Plugging monitors in or out and mode changes are followed; workspace and
   overview calls go to the primary's Wayfire output.
 - **Background** - Bing's image of the day, the same one the login screen
@@ -98,6 +99,23 @@ shell's panels. The shell drives it over IPC (`splash-overview/open`,
 to Wayfire's `scale` plus cards drawn by its own background.
 
     meson setup plugin/build plugin && ninja -C plugin/build install
+
+## splash-displays (Wayfire plugin, `plugin/`)
+
+Sets the monitors up for Settings' Displays page: mode, scale, rotation,
+VRR, on/off, mirroring, the primary, and where they stand. Positions and
+sizes are in millimetres: the user can say how big a monitor is, when it
+does not know that itself. With that the pointer crosses between monitors
+at the height it had on the desk and keeps its speed, also between a 27"
+1080p and a 27" 1440p monitor (`plugin/display-geometry.hpp`), and
+"Same Size on Every Display" picks the scales.
+
+The setup is kept per set of monitors in
+`~/.config/splashos/displays.json`; a set without one follows
+`wayfire.ini`. IPC: `splash-displays/get`, `/apply` (with `confirm`
+seconds: it is taken back unless `/confirm` follows), `/revert`,
+`/set-natural-pointer`. A `~/.config/wayfire.ini` of your own needs
+`splash-displays` in its `plugins`.
 
 Every surface is a GTK4 window on wlr-layer-shell (gtk4-layer-shell). The
 shell talks to Wayfire over its IPC socket (`ipc` + `ipc-rules` plugins):
@@ -192,6 +210,11 @@ day against a fake curl, nmcli/wpctl parsing, layout, app search, the boot
 picture):
 
     cargo test
+
+The splash-displays plugin has a unit test (`meson test -C plugin/build`)
+and a test in the image's own Wayfire, headless, with virtual monitors:
+
+    tests/displays/run.py --root /mnt/image --build plugin/build
 
 End-to-end tests (`tests/e2e/`) boot the real SplashOS image in QEMU/KVM,
 read-only (`snapshot=on`), and drive it like a user through QMP (keyboard,

@@ -21,4 +21,12 @@ shared_module('splash-overview', 'splash-overview.cpp',
   install: true,
   install_dir: plugindir)
 
-install_data('splash-overview.xml', install_dir: metadatadir)
+shared_module('splash-displays', 'splash-displays.cpp',
+  dependencies: [wayfire, wlroots],
+  cpp_args: ['-DWLR_USE_UNSTABLE', '-DWAYFIRE_PLUGIN'],
+  install: true,
+  install_dir: plugindir)
+
+test('display-geometry', executable('test-display-geometry', 'test-display-geometry.cpp'))
+
+install_data('splash-overview.xml', 'splash-displays.xml', install_dir: metadatadir)

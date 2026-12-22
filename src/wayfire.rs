@@ -56,6 +56,12 @@ pub fn set_output(connector: Option<&str>) {
     OUTPUT.with(|o| o.set(id));
 }
 
+/// The connector of the primary monitor (splash-displays plugin).
+pub fn primary_monitor() -> Option<String> {
+    let reply = call("splash-displays/get", json!({}))?;
+    reply["primary"].as_str().filter(|p| !p.is_empty()).map(String::from)
+}
+
 pub fn output() -> Option<u64> {
     OUTPUT.with(Cell::get)
 }

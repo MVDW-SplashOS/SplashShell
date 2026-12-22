@@ -58,8 +58,8 @@ pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const CSS: &str = include_str!("style.css");
 
 /// The running shell. Like GNOME: a background on every monitor, the top
-/// bar, the overview and the on-screen display on the primary one (the
-/// first GDK lists). All of them follow monitors being plugged in, removed
+/// bar, the overview and the on-screen display on the primary one (chosen
+/// in Settings' Displays page). All of them follow monitors being plugged in, removed
 /// and resized.
 struct Shell {
     overview: Rc<overview::Overview>,
@@ -95,7 +95,7 @@ impl Shell {
         }
     }
 
-    /// Monitors were plugged in or removed.
+    /// Monitors were plugged in or removed, or another one is the primary.
     fn monitors_changed(self: &Rc<Self>) {
         let monitors = monitors();
         self.backgrounds.sync(&monitors, 1.0);
@@ -134,11 +134,19 @@ impl Shell {
     }
 }
 
-/// The monitors, in GDK's order: the first is the primary.
+/// The monitors, the primary first: the one the splash-displays plugin says,
+/// else GDK's first.
 fn monitors() -> Vec<gdk::Monitor> {
-    gdk::Display::default()
+    let mut all: Vec<gdk::Monitor> = gdk::Display::default()
         .map(|d| d.monitors().iter::<gdk::Monitor>().filter_map(Result::ok).collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if all.len() > 1 {
+        if let Some(primary) = wayfire::primary_monitor() {
+            // stable: the others keep their order
+            all.sort_by_key(|m| m.connector().as_deref() != Some(primary.as_str()));
+        }
+    }
+    all
 }
 
 type Deferred = Box<dyn FnOnce()>;
@@ -182,6 +190,8 @@ fn main() -> glib::ExitCode {
                     Some("--gesture-up") => shell.overview.gesture_up(),
                     Some("--gesture-down") => shell.overview.gesture_down(),
                     Some("--search") => shell.overview.open_search(),
+                    // the splash-displays plugin: another primary monitor
+                    Some("--displays-changed") => shell.monitors_changed(),
                     Some("--dash") => {
                         if let Some(n) = args.get(2).and_then(|n| n.parse().ok()) {
                             shell.overview.activate_dash(n);

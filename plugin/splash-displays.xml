@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<wayfire>
+	<plugin name="splash-displays">
+		<_short>SplashOS Displays</_short>
+		<_long>Arranges the monitors for Settings' Displays page, saves the arrangement per set of monitors, and moves the pointer between them by their real size. Driven over IPC.</_long>
+		<category>Desktop</category>
+	</plugin>
+</wayfire>
