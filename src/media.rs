@@ -134,12 +134,12 @@ impl Media {
 impl Player {
     fn new(proxy: gio::DBusProxy) -> Rc<Player> {
         let cover = gtk::Image::builder().pixel_size(COVER).overflow(gtk::Overflow::Hidden).css_classes(["media-cover"]).build();
-        let line = |class: &str| gtk::Label::builder().xalign(0.0).max_width_chars(1).hexpand(true).ellipsize(pango::EllipsizeMode::End).css_classes([class]).build();
-        let (title, artist) = (line("notification-title"), line("notification-body"));
+        let line = |classes: &[&str]| gtk::Label::builder().xalign(0.0).max_width_chars(1).hexpand(true).ellipsize(pango::EllipsizeMode::End).css_classes(classes).build();
+        let (title, artist) = (line(&["heading"]), line(&[]));
         let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Center).build();
         texts.append(&title);
         texts.append(&artist);
-        let button = |icon: &str, tip: &str| gtk::Button::builder().icon_name(icon).tooltip_text(tip).valign(gtk::Align::Center).css_classes(["media-button", "flat"]).build();
+        let button = |icon: &str, tip: &str| gtk::Button::builder().icon_name(icon).tooltip_text(tip).valign(gtk::Align::Center).css_classes(["circular", "flat"]).build();
         let (previous, play, next) = (button("media-skip-backward-symbolic", "Previous"), button("media-playback-start-symbolic", "Play"), button("media-skip-forward-symbolic", "Next"));
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         top.append(&cover);
@@ -149,12 +149,12 @@ impl Player {
         }
         let position = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
         position.set_hexpand(true);
-        let times = gtk::Label::builder().css_classes(["notification-time", "numeric"]).build();
+        let times = gtk::Label::builder().css_classes(["caption", "dim-label", "numeric"]).build();
         let bottom = gtk::Box::builder().spacing(6).css_classes(["slider-row", "media-position"]).build();
         bottom.append(&position);
         bottom.append(&times);
         position.bind_property("visible", &bottom, "visible").sync_create().build();
-        let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).css_classes(["media"]).build();
+        let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).css_classes(["glass-card", "media"]).build();
         card.append(&top);
         card.append(&bottom);
         let tint = gtk::CssProvider::new();

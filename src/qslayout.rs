@@ -79,7 +79,7 @@ pub struct Editor {
 impl Editor {
     pub fn new() -> Rc<Editor> {
         let back = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Back").css_classes(["flat", "circular"]).build();
-        let reset = gtk::Button::builder().label("Reset").halign(gtk::Align::End).hexpand(true).css_classes(["notification-button"]).valign(gtk::Align::Center).build();
+        let reset = gtk::Button::builder().label("Reset").halign(gtk::Align::End).hexpand(true).css_classes(["glass"]).valign(gtk::Align::Center).build();
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         head.append(&back);
         head.append(&gtk::Label::builder().label("Edit").css_classes(["heading"]).build());

@@ -1,8 +1,9 @@
 /* splash-shell: what is specific to the shell. The shared look - panel,
  * panel buttons, workspace indicator, quick settings, feature toggles,
- * on-screen display, pill search entry, dash, app grid - comes from
+ * on-screen display, pill search entry, dash, app grid - and the glass itself
+ * (.frosted-glass, .liquid-glass, .glass-card, button.glass) come from
  * SplashAdwaita, the SplashOS libadwaita (src/stylesheet/widgets/
- * _splashos.scss there). */
+ * _splashos.scss there). Here: sizes and places, no colors of glass. */
 
 window.background-window { background-color: black; }
 window.topbar-window,
@@ -33,46 +34,18 @@ button.peek:hover { background-color: alpha(white, 0.06); }
 .overview-backdrop.dimmed { opacity: 1; }
 .overview-backdrop.solid { background-color: #0d1424; } /* = OVERVIEW_BG */
 
-/* ---- notifications ------------------------------------------------------ */
+/* ---- notifications, media: .glass-card (SplashAdwaita) --------------- */
 
-.notification {
-  padding: 10px 14px 14px 14px;
-  border-radius: 18px;
-  background-color: alpha(white, 0.09);
-  color: white;
-}
-/* over windows: the glass of SplashAdwaita's .osd-level */
-.notification.banner {
-  margin: 8px 12px 24px 12px;
-  background-color: alpha(#16213a, 0.78);
-  border: 1px solid alpha(white, 0.14);
-  box-shadow: inset 0 1px alpha(white, 0.10), 0 8px 18px alpha(black, 0.35);
-}
-.notification-app { font-size: 9pt; font-weight: 600; opacity: 0.8; }
-.notification-time { font-size: 9pt; opacity: 0.6; }
-.notification-title { font-weight: 700; }
-.notification-close { min-width: 22px; min-height: 22px; padding: 0; color: white; }
-.notification-button {
-  color: white;
-  background-color: alpha(white, 0.13);
-  border-radius: 10px;
-  min-height: 28px;
-  padding: 2px 12px;
-}
-.notification-button:hover { background-color: alpha(white, 0.2); }
+.notification { padding: 10px 14px 14px 14px; }
+.notification.banner { margin: 8px 12px 24px 12px; }
+button.notification-close { min-width: 22px; min-height: 22px; }
 
-/* ---- quick settings: media, sound, edit; app indicators ------------------ */
-
-.media {
-  padding: 10px;
-  border-radius: 18px;
-  background-color: alpha(white, 0.09);
-  color: white;
-}
+.media { padding: 10px; }
 .media-cover { border-radius: 10px; background-color: alpha(black, 0.2); }
-.media-button { min-width: 32px; min-height: 32px; padding: 0; border-radius: 999px; color: white; }
-.media-button:hover { background-color: alpha(white, 0.15); }
 .slider-row.media-position { min-height: 24px; }
+
+/* ---- quick settings: sound, edit; app indicators ---------------------- */
+
 .media-dots { color: white; padding: 2px; }
 .qs-group { font-size: 9pt; font-weight: 700; opacity: 0.7; }
 .qs-move { min-width: 24px; padding: 0; }

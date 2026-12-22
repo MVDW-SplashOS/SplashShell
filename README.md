@@ -7,10 +7,12 @@ like GNOME. The same binary is also the login screen
 
 - **Look** - GNOME 47's layout and sizes (32px top bar, 26px pills,
   the 24em search entry, a dash of 64px icons with 12px padding, 96px app
-  grid icons - `src/layout.rs` has GNOME's overview math) in an Apple-like
-  frosted glass material from SplashAdwaita: the top bar, its menus, the
-  on-screen display and app windows' sidebars are translucent and Wayfire's
-  `blur` plugin frosts what is behind them; the overview's backdrop is the
+  grid icons - `src/layout.rs` has GNOME's overview math) in two glass
+  materials from SplashAdwaita: what is read is frosted (the top bar, menus,
+  notifications, app windows' sidebars), what is touched is liquid (the
+  dash, pills, tiles, knobs, the on-screen display). Wayfire's `blur` plugin
+  frosts what is behind them and bends it along their rim (`glass` in
+  `data/wayfire.ini`, 0 turns that off); the overview's backdrop is the
   wallpaper blurred (like GNOME with "Blur my Shell"), made once by the
   shell (`wallpaper::blurred`) and drawn by the plugin.
 - **Top bar** - the Activities button with the workspace indicator (a pill

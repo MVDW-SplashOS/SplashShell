@@ -204,8 +204,8 @@ impl Mixer {
 
 impl Row {
     fn new(index: u64) -> Rc<Row> {
-        let label = |class: &str| gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).css_classes([class]).build();
-        let (app, what) = (label("notification-title"), label("notification-time"));
+        let label = |classes: &[&str]| gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).css_classes(classes).build();
+        let (app, what) = (label(&["heading"]), label(&["caption", "dim-label"]));
         what.set_hexpand(true);
         let names = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         names.append(&app);

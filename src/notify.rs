@@ -126,7 +126,7 @@ impl Notifications {
         let quiet = gtk::Switch::builder().valign(gtk::Align::Center).active(quiet_file().exists()).build();
         let label = gtk::Label::builder().label("Do Not Disturb").mnemonic_widget(&quiet).build();
         let clear = gtk::Button::builder().label("Clear").halign(gtk::Align::End).hexpand(true).build();
-        clear.add_css_class("notification-button");
+        clear.add_css_class("glass");
         let foot = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         foot.append(&label);
         foot.append(&quiet);
@@ -412,6 +412,8 @@ impl Notifications {
         }
         let card = self.card(&n);
         card.add_css_class("banner");
+        // floats over windows: frosted like the menus
+        card.add_css_class("frosted-glass");
         self.holder.append(&card);
         // over fullscreen windows only when it matters
         self.window.set_layer(if n.urgent { Layer::Overlay } else { Layer::Top });
@@ -488,8 +490,8 @@ impl Notifications {
         if let Some(i) = n.app.as_ref().and_then(|a| a.icon()) {
             head.append(&gtk::Image::builder().gicon(&i).pixel_size(16).build());
         }
-        head.append(&gtk::Label::builder().label(&n.app_name).ellipsize(pango::EllipsizeMode::End).css_classes(["notification-app"]).build());
-        head.append(&gtk::Label::builder().label(ago(n.time)).hexpand(true).xalign(0.0).css_classes(["notification-time"]).build());
+        head.append(&gtk::Label::builder().label(&n.app_name).ellipsize(pango::EllipsizeMode::End).css_classes(["caption-heading", "dim-label"]).build());
+        head.append(&gtk::Label::builder().label(ago(n.time)).hexpand(true).xalign(0.0).css_classes(["caption", "dim-label"]).build());
         let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Dismiss").css_classes(["notification-close", "circular", "flat"]).build();
         let w = me.clone();
         close.connect_clicked(move |_| {
@@ -501,9 +503,9 @@ impl Notifications {
 
         let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).hexpand(true).valign(gtk::Align::Center).build();
         let line = || gtk::Label::builder().xalign(0.0).wrap(true).wrap_mode(pango::WrapMode::WordChar).ellipsize(pango::EllipsizeMode::End).max_width_chars(1).hexpand(true);
-        texts.append(&line().label(&n.summary).lines(2).css_classes(["notification-title"]).build());
+        texts.append(&line().label(&n.summary).lines(2).css_classes(["heading"]).build());
         if !n.body.is_empty() {
-            let l = line().lines(4).css_classes(["notification-body"]).build();
+            let l = line().lines(4).build();
             l.set_markup(&n.body);
             texts.append(&l);
         }
@@ -529,14 +531,14 @@ impl Notifications {
         });
         middle.add_controller(click);
 
-        let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["notification"]).width_request(WIDTH).build();
+        let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["glass-card", "notification"]).width_request(WIDTH).build();
         card.append(&head);
         card.append(&middle);
         if !n.actions.is_empty() {
             let row = gtk::Box::builder().spacing(6).homogeneous(true).margin_top(4).build();
             for (key, label) in &n.actions {
                 let l = gtk::Label::builder().label(label).ellipsize(pango::EllipsizeMode::End).build();
-                let b = gtk::Button::builder().child(&l).css_classes(["notification-button"]).build();
+                let b = gtk::Button::builder().child(&l).css_classes(["glass"]).build();
                 let (w, key) = (me.clone(), key.clone());
                 b.connect_clicked(move |_| {
                     if let Some(m) = w.upgrade() {
