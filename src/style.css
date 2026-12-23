@@ -12,7 +12,6 @@ window.osd-window,
 window.notification-window,
 window.capture-window { background: none; }
 
-.qs-battery { padding-left: 6px; font-weight: 600; }
 
 /* ---- overview ---------------------------------------------------------- */
 
@@ -41,11 +40,36 @@ button.peek:hover { background-color: alpha(white, 0.06); }
 .notification.banner { margin: 8px 12px 24px 12px; }
 button.notification-close { min-width: 22px; min-height: 22px; }
 
-.media { padding: 10px; }
+.media { padding: 10px; border-radius: 20px; }
 .media-cover { border-radius: 10px; background-color: alpha(black, 0.2); }
 .slider-row.media-position { min-height: 24px; }
+/* thinner than the volume: it is looked at more than it is used */
+.media-position scale trough { min-height: 4px; }
+.media-position scale slider { min-width: 12px; min-height: 12px; margin: -4px; }
 
-/* ---- quick settings: sound, edit; app indicators ---------------------- */
+/* ---- quick settings ---------------------------------------------------- */
+
+/* every page as wide, whatever is on it */
+.quick-settings { min-width: 352px; }
+.qs-battery { padding-right: 4px; font-weight: 600; }
+.qs-slots { margin-top: 12px; }
+
+.qs-power { margin-top: 12px; }
+.qs-power > button { padding: 12px 6px 10px 6px; border-radius: 18px; color: white; background-color: alpha(white, 0.12); font-size: 10pt; }
+.qs-power > button:hover { background-color: alpha(white, 0.18); }
+.qs-power > button:active { background-color: alpha(white, 0.26); }
+.quick-settings button.circular:checked { background-color: white; color: #232326; }
+
+/* a slider is a pill like the tiles, so all of them line up; what is
+ * pressed in it needs no circle of its own */
+.qs-slider { padding: 4px; border-radius: 999px; background-color: alpha(white, 0.12); }
+.qs-slider scale { padding: 0 6px; }
+.qs-slider > image + scale { padding-right: 16px; }
+.qs-slider button.circular { background-color: transparent; }
+.qs-slider button.circular:hover { background-color: alpha(white, 0.12); }
+.qs-slider button.circular:active { background-color: alpha(white, 0.2); }
+
+/* sound, edit; app indicators */
 
 .media-dots { color: white; padding: 2px; }
 .qs-group { font-size: 9pt; font-weight: 700; opacity: 0.7; }

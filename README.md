@@ -23,8 +23,10 @@ like GNOME. The same binary is also the login screen
   clock with a calendar, and the status icons (network, volume, battery)
   that open the quick settings. Opaque on the desktop, transparent in the
   overview.
-- **Quick settings** - battery level, Settings (SplashOS Settings, GNOME's
-  if it is missing) / Log Out / Restart / Power Off, a volume slider with mute (PipeWire via `wpctl`, live through
+- **Quick settings** - Settings (SplashOS Settings, GNOME's if it is
+  missing), a screenshot, Edit, the battery level and the power button, which
+  opens Log Out / Restart / Power Off; below, sliders over the whole width and
+  the tiles two in a row (one by itself takes the row). A volume slider with mute (PipeWire via `wpctl`, live through
   `pactl subscribe`), a brightness slider when the machine has a backlight
   (sysfs, set through logind `SetBrightness`: no root), and the Wi-Fi tile:
   on/off plus the network list - connect to saved/open networks, enter a

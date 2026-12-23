@@ -36,7 +36,7 @@ const MOST: usize = 100;
 const MOST_EACH: usize = 20;
 const WAITING: usize = 5;
 const BANNER: Duration = Duration::from_secs(5);
-const WIDTH: i32 = 380;
+pub const WIDTH: i32 = 380;
 
 /// Why one is gone, as the specification numbers it.
 #[derive(Clone, Copy)]
@@ -412,6 +412,7 @@ impl Notifications {
         }
         let card = self.card(&n);
         card.add_css_class("banner");
+        card.set_width_request(WIDTH);
         // floats over windows: frosted like the menus
         card.add_css_class("frosted-glass");
         self.holder.append(&card);
@@ -531,7 +532,7 @@ impl Notifications {
         });
         middle.add_controller(click);
 
-        let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["glass-card", "notification"]).width_request(WIDTH).build();
+        let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["glass-card", "notification"]).build();
         card.append(&head);
         card.append(&middle);
         if !n.actions.is_empty() {

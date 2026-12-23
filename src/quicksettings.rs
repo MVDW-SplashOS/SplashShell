@@ -9,7 +9,7 @@
 use crate::adwx::FeatureToggle;
 use crate::media::Media;
 use crate::mixer::{self, Mixer};
-use crate::notify::Notifications;
+use crate::notify::{self, Notifications};
 use crate::osd::Osd;
 use crate::qslayout::{Editor, Layout, MENU};
 use crate::tray::Tray;
@@ -23,14 +23,17 @@ use std::rc::Rc;
 
 const VOLUME_STEP: f64 = 0.05;
 const BRIGHTNESS_STEP: f64 = 0.05;
+/// of the menu, whichever page: .quick-settings in style.css with its padding
+const WIDTH: i32 = 380;
 
 pub struct QuickSettings {
     pub button: gtk::MenuButton,
     popover: gtk::Popover,
     stack: gtk::Stack,
-    main: gtk::Box,
     /// what is on the main page, by the names of qslayout
     slots: Vec<(&'static str, gtk::Box)>,
+    /// their places: tiles in two columns, the rest across both
+    grid: gtk::GridLayout,
     editor: Rc<Editor>,
     mixer: Rc<Mixer>,
     _media: Rc<Media>,
@@ -85,6 +88,28 @@ fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     b
 }
 
+/// Half as wide as the menu, two next to each other.
+fn is_tile(name: &str) -> bool {
+    matches!(name, "wifi" | "do-not-disturb")
+}
+
+/// Column, row and width of each of `shown`, from top to bottom: two tiles
+/// that follow each other share a row, a tile by itself takes all of it.
+fn places(shown: &[&str]) -> Vec<(i32, i32, i32)> {
+    let (mut out, mut row, mut i) = (Vec::new(), 0, 0);
+    while i < shown.len() {
+        if is_tile(shown[i]) && shown.get(i + 1).is_some_and(|n| is_tile(n)) {
+            out.extend([(0, row, 1), (1, row, 1)]);
+            i += 2;
+        } else {
+            out.push((0, row, 2));
+            i += 1;
+        }
+        row += 1;
+    }
+    out
+}
+
 fn slider() -> gtk::Scale {
     let s = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
     s.set_draw_value(false);
@@ -122,32 +147,52 @@ impl QuickSettings {
         bat_box.append(&bat_label);
         bat_box.set_visible(false);
 
+        // what the menu is for on the left, the machine itself on the right
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let edit = icon_button("document-edit-symbolic", "Edit");
-        edit.add_css_class("circular");
-        header.append(&edit);
-        header.append(&bat_box);
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        header.append(&spacer);
-        let screenshot = icon_button("camera-photo-symbolic", "Take a Screenshot");
-        screenshot.add_css_class("circular");
-        header.append(&screenshot);
-        for (icon, tooltip, action) in [
-            ("emblem-system-symbolic", "Settings", "settings"),
-            ("system-log-out-symbolic", "Log Out", "logout"),
-            ("system-reboot-symbolic", "Restart", "reboot"),
-            ("system-shutdown-symbolic", "Power Off", "poweroff"),
-        ] {
+        let round = |icon: &str, tooltip: &str| {
             let b = icon_button(icon, tooltip);
             b.add_css_class("circular");
+            b
+        };
+        let settings = round("emblem-system-symbolic", "Settings");
+        let screenshot = round("camera-photo-symbolic", "Take a Screenshot");
+        let edit = round("document-edit-symbolic", "Edit");
+        for b in [&settings, &screenshot, &edit] {
+            header.append(b);
+        }
+        bat_box.set_hexpand(true);
+        bat_box.set_halign(gtk::Align::End);
+        header.append(&bat_box);
+        let power_button = gtk::ToggleButton::builder().icon_name("system-shutdown-symbolic").tooltip_text("Power Off or Log Out").halign(gtk::Align::End).css_classes(["circular"]).build();
+        header.append(&power_button);
+        // without a battery nothing else keeps it on the right
+        bat_box.bind_property("visible", &power_button, "hexpand").invert_boolean().sync_create().build();
+
+        // the three that end the session, one press away from a slip
+        let ends = gtk::Box::builder().spacing(8).homogeneous(true).css_classes(["qs-power"]).build();
+        let act = |b: &gtk::Button, action: &'static str| {
             let (popover, f) = (popover.clone(), system_action.clone());
             b.connect_clicked(move |_| {
                 popover.popdown();
                 f(action);
             });
-            header.append(&b);
+        };
+        act(&settings, "settings");
+        for (icon, label, action) in [
+            ("system-log-out-symbolic", "Log Out", "logout"),
+            ("system-reboot-symbolic", "Restart", "reboot"),
+            ("system-shutdown-symbolic", "Power Off", "poweroff"),
+        ] {
+            let inside = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            inside.append(&gtk::Image::from_icon_name(icon));
+            inside.append(&gtk::Label::new(Some(label)));
+            let b = gtk::Button::builder().child(&inside).build();
+            act(&b, action);
+            ends.append(&b);
         }
+        let ends = gtk::Revealer::builder().child(&ends).build();
+        power_button.bind_property("active", &ends, "reveal-child").build();
+        popover.connect_closed(move |_| power_button.set_active(false));
 
         let vol_button = icon_button("audio-volume-high-symbolic", "Mute");
         vol_button.add_css_class("flat");
@@ -155,6 +200,7 @@ impl QuickSettings {
         let vol_scale = slider();
         let vol_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         vol_row.add_css_class("slider-row");
+        vol_row.add_css_class("qs-slider");
         vol_row.append(&vol_button);
         vol_row.append(&vol_scale);
         let sound = icon_button("go-next-symbolic", "Sound Devices and Apps");
@@ -168,6 +214,7 @@ impl QuickSettings {
         let mic_scale = slider();
         let mic_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         mic_row.add_css_class("slider-row");
+        mic_row.add_css_class("qs-slider");
         mic_row.append(&mic_button);
         mic_row.append(&mic_scale);
 
@@ -175,6 +222,7 @@ impl QuickSettings {
         let bright_scale = slider();
         let bright_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         bright_row.add_css_class("slider-row");
+        bright_row.add_css_class("qs-slider");
         bright_row.append(&bright_icon);
         bright_row.append(&bright_scale);
         let backlight = Backlight::find();
@@ -185,9 +233,12 @@ impl QuickSettings {
         wifi_tile.set_icon_name("network-wireless-signal-excellent-symbolic");
         wifi_tile.set_visible(false);
 
-        let main = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        main.add_css_class("quick-settings");
+        let main = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["quick-settings"]).build();
         main.append(&header);
+        main.append(&ends);
+        let grid = gtk::GridLayout::builder().column_homogeneous(true).column_spacing(10).row_spacing(10).build();
+        let all = gtk::Box::builder().layout_manager(&grid).css_classes(["qs-slots"]).build();
+        main.append(&all);
         let dnd_tile = FeatureToggle::new("Do Not Disturb", false);
         dnd_tile.set_icon_name("notifications-disabled-symbolic");
         let media = Media::new();
@@ -206,7 +257,7 @@ impl QuickSettings {
                     _ => notes_here.upcast_ref(),
                 };
                 slot.append(child);
-                main.append(&slot);
+                all.append(&slot);
                 (k.0, slot)
             })
             .collect();
@@ -274,7 +325,8 @@ impl QuickSettings {
         let (mixer, editor) = (Mixer::new(), Editor::new());
         stack.add_named(&mixer.page, Some("sound"));
         stack.add_named(&editor.page, Some("edit"));
-        popover.set_child(Some(&stack));
+        // a long network or song name must not make it wider
+        popover.set_child(Some(&adw::Clamp::builder().child(&stack).maximum_size(WIDTH).tightening_threshold(WIDTH).build()));
 
         let button = gtk::MenuButton::builder().child(&status).popover(&popover).build();
         button.add_css_class("panel-button");
@@ -283,8 +335,8 @@ impl QuickSettings {
             button,
             popover,
             stack,
-            main,
             slots,
+            grid,
             editor,
             mixer,
             _media: media,
@@ -359,7 +411,10 @@ impl QuickSettings {
         });
         let n = qs.notes.clone();
         dnd_tile.connect_toggled(move |t| n.set_quiet(t.is_active()));
-        qs.notes.connect_changed(move |_, quiet| dnd_tile.set_active(quiet));
+        qs.notes.connect_changed(move |_, quiet| {
+            dnd_tile.set_active(quiet);
+            dnd_tile.set_subtitle(if quiet { "On" } else { "Off" });
+        });
         let q = qs.clone();
         sound.connect_clicked(move |_| {
             q.mixer.refresh();
@@ -468,13 +523,6 @@ impl QuickSettings {
 
     // ---- what is there ----------------------------------------------------------
     fn arrange(&self, l: &Layout) {
-        let mut last = self.main.first_child();
-        for (name, _) in &l.menu {
-            if let Some((_, slot)) = self.slots.iter().find(|s| s.0 == *name) {
-                self.main.reorder_child_after(slot, last.as_ref());
-                last = Some(slot.clone().upcast());
-            }
-        }
         // the notifications are in one place at a time
         let here = l.shows("notifications");
         let there = self.slots.iter().find(|s| s.0 == "notifications").and_then(|s| s.1.first_child()).and_downcast::<gtk::Box>();
@@ -484,6 +532,7 @@ impl QuickSettings {
             }
             if here { there.append(&self.notes.panel) } else { self.notes_home.prepend(&self.notes.panel) }
             self.notes.panel.set_height_request(if here { 260 } else { 400 });
+            self.notes.panel.set_width_request(if here { -1 } else { notify::WIDTH });
         }
         self.show_slots(l);
         self.tray.widget.set_visible(l.shows("bar-indicators"));
@@ -496,6 +545,14 @@ impl QuickSettings {
         for (name, slot) in &self.slots {
             let wanted = l.shows(name) || *name == "microphone" && self.recording.get();
             slot.set_visible(wanted && slot.first_child().is_some_and(|c| c.get_visible()));
+        }
+        let slot = |name: &str| self.slots.iter().find(|s| s.0 == name && s.1.get_visible()).map(|s| &s.1);
+        let shown: Vec<&str> = l.menu.iter().map(|m| m.0).filter(|n| slot(n).is_some()).collect();
+        for (name, (column, row, width)) in shown.iter().zip(places(&shown)) {
+            let Some(at) = slot(name).and_then(|s| self.grid.layout_child(s).downcast::<gtk::GridLayoutChild>().ok()) else { continue };
+            at.set_column(column);
+            at.set_row(row);
+            at.set_column_span(width);
         }
     }
 
@@ -777,5 +834,19 @@ impl QuickSettings {
                 q.wifi_status.set_visible(true);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_in_pairs() {
+        assert_eq!(places(&["volume", "wifi", "do-not-disturb"]), [(0, 0, 2), (0, 1, 1), (1, 1, 1)]);
+        // alone, or with something in between: all of the row
+        assert_eq!(places(&["volume", "do-not-disturb"]), [(0, 0, 2), (0, 1, 2)]);
+        assert_eq!(places(&["wifi", "volume", "do-not-disturb"]), [(0, 0, 2), (0, 1, 2), (0, 2, 2)]);
+        assert!(places(&[]).is_empty());
     }
 }

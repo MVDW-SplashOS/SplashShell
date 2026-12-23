@@ -33,12 +33,14 @@ GREETER_SLEEP, GREETER_RESTART, GREETER_SHUTDOWN = (550, 716), (630, 716), (719,
 # top bar
 ACTIVITIES, CLOCK, STATUS = (37, 16), (640, 16), (1222, 16)
 # quick settings (main page)
-QS_SETTINGS, QS_LOGOUT, QS_RESTART, QS_POWEROFF = (1101, 79), (1149, 79), (1197, 79), (1245, 79)
-QS_MUTE, QS_VOLUME_Y, QS_VOLUME_X = (941, 131), 131, (972, 1211)
-QS_BRIGHT_Y, QS_BRIGHT_X = 183, (978, 1258)
-QS_WIFI_TILE, QS_WIFI_MORE = (1050, 239), (1238, 239)
+QS_SETTINGS, QS_POWER = (925, 71), (1237, 71)
+# below the power button once it is pressed
+QS_LOGOUT, QS_RESTART, QS_POWEROFF = (961, 133), (1081, 133), (1201, 133)
+QS_MUTE, QS_VOLUME_Y, QS_VOLUME_X = (929, 127), 127, (961, 1201)
+QS_BRIGHT_Y, QS_BRIGHT_X = 185, (961, 1237)
+QS_WIFI_TILE, QS_WIFI_MORE = (960, 243), (1050, 243)
 # quick settings (Wi-Fi page): HomeNet, Cafe Free, Neighbour:5G
-WIFI_BACK, WIFI_SWITCH = (942, 76), (1242, 76)
+WIFI_BACK, WIFI_SWITCH = (925, 71), (1254, 71)
 WIFI_ROWS = {"HomeNet": (1050, 130), "Cafe Free": (1050, 185), "Neighbour:5G": (1050, 240)}
 # overview: six favorites (Surf, Files, Media, Store, Ghostty, Settings) +
 # the app grid button, centered
@@ -982,6 +984,7 @@ class Suite:
         since = self.guest_now()
         for button, method in ((QS_RESTART, "Reboot"), (QS_POWEROFF, "PowerOff")):
             self.qs_open()
+            self.click(QS_POWER, 1.0)
             self.click(button, 1.0)
             wait_for(lambda: self.journal_has("splash-shell", f"logind {method}", since), 20, 1,
                      f"the {method} request (refused while inhibited)")
@@ -1053,6 +1056,7 @@ class Suite:
         """Log Out in the quick settings returns to the login screen."""
         self._need_desktop()
         self.qs_open()
+        self.click(QS_POWER, 1.0)
         self.click(QS_LOGOUT, 0.5)
         wait_for(lambda: not self.sh.out("wayfire_pid"), 30, 1, "the session to end")
         self.facts["greeter_pid"] = self.wait_login_screen()
