@@ -93,11 +93,48 @@ button.widget-choice { padding: 8px; border-radius: 32px; }
 /* ---- folders in the app grid --------------------------------------------- */
 
 .app-tile.held { opacity: 0.35; }
-.app-tile:drop(active) { background-color: alpha(white, 0.16); box-shadow: none; }
-.folder-icon { border-radius: 24px; padding: 10px; background-color: alpha(white, 0.14); }
-.around-folder:drop(active) { box-shadow: none; }
-.folder-card { padding: 18px; color: white; }
-.folder-name { font-size: 15pt; font-weight: 700; }
+.app-tile:drop(active) { color: white; background-color: alpha(white, 0.16); box-shadow: none; }
+/* a folder opens up itself */
+.app-tile.folder:drop(active) { background: none; }
+/* a folder is as large and as round as the app icons beside it, and of the
+ * glass of the dash: both lie on the blurred wallpaper */
+.folder-icon {
+  border-radius: 18px;
+  background-color: alpha(white, 0.12);
+  box-shadow: inset 0 0 0 1px alpha(white, 0.12), 0 4px 14px alpha(black, 0.18);
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+.app-tile:drop(active) .folder-icon { background-color: alpha(white, 0.26); transform: scale(1.2); }
+
+.around-folder:drop(active) { color: white; box-shadow: none; }
+/* the name above a square sheet of glass */
+.folder-card { color: white; animation: folder-opens 200ms ease-out; }
+.folder-sheet {
+  border-radius: 44px;
+  background-color: alpha(white, 0.12);
+  border: 1px solid alpha(white, 0.12);
+  box-shadow: 0 8px 28px alpha(black, 0.18);
+}
+.folder-page { padding: 20px; }
+@keyframes folder-opens { from { opacity: 0; transform: scale(0.92); } }
+
+/* the name turns into a field like that of the search */
+.folder-name {
+  padding: 4px 16px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 20pt;
+  font-weight: 700;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.folder-name:hover { background-color: alpha(white, 0.10); }
+.folder-name.editing { background-color: alpha(white, 0.20); border-color: alpha(white, 0.30); }
+.folder-name > stack > text { color: white; background: none; }
+.folder-name selection { color: white; background-color: alpha(white, 0.30); }
+
+/* the glass lets everything through: no pages behind it */
+.grid-pages { transition: opacity 200ms ease; }
+.grid-pages.behind { opacity: 0; }
 
 /* ---- apps that are not here (yet) ---------------------------------------- */
 

@@ -3,7 +3,7 @@
 //!
 //! Drop an app on another to put both in a folder, on a folder to add it;
 //! hold it at the side of the screen to turn the page. An open folder lies
-//! over the pages: drop an app beside it to take it out, press beside it to
+//! over the pages, nine apps at a time: drop an app beside it to take it out, press beside it to
 //! close it, press its name to change that. The menu of an app does all of
 //! this as well (a touchscreen swipes the pages, so it does not drag).
 //!
@@ -22,8 +22,24 @@ use std::time::Duration;
 /// This close to the side, a held app turns the page, this often.
 const EDGE: f64 = 70.0;
 const TURN: Duration = Duration::from_millis(700);
-/// Apps next to each other in an open folder.
-const COLUMNS: usize = 4;
+/// The tile of an app icon is this large, in the 96 pixels of the icon.
+const FOLDER: i32 = 84;
+
+/// A folder is a square of three by three, closed and open, however many
+/// apps are in it; an open one has pages when there are more.
+const SIDE: usize = 3;
+/// That square when it is open.
+const SHEET: i32 = 480;
+/// What the name and the dots need above and below it.
+const AROUND_SHEET: i32 = 90;
+/// An app in it, with its name.
+const ROW: i32 = 143;
+
+/// Rows on a page of an open folder: fewer where the screen is too low.
+fn sheet_rows(height: i32) -> usize {
+    let room = height - AROUND_SHEET - (SHEET - SIDE as i32 * ROW);
+    (room / ROW).clamp(1, SIDE as i32) as usize
+}
 
 /// What the overview does for the grid.
 pub struct Hooks {
@@ -44,14 +60,15 @@ struct Held(String);
 pub struct AppGrid {
     pub widget: gtk::Overlay,
     pages: adw::Carousel,
-    /// the pages with their dots; faint behind an open folder
+    /// the pages with their dots; gone behind an open folder
     column: gtk::Box,
     /// over the pages while a folder is open
     around: gtk::Overlay,
     card: gtk::Box,
     name: gtk::EditableLabel,
-    inside: gtk::Grid,
-    scroll: gtk::ScrolledWindow,
+    /// the glass, with the pages of the open folder in it
+    sheet: gtk::Box,
+    inside: adw::Carousel,
     file: PathBuf,
     folders: RefCell<Folders>,
     apps: RefCell<Vec<gio::AppInfo>>,
@@ -77,6 +94,31 @@ fn clear(grid: &gtk::Grid) {
     }
 }
 
+/// Take pages away until there are this many. The others stay, so that it
+/// stays at the one that is looked at.
+fn trim(pages: &adw::Carousel, n: usize) {
+    while pages.n_pages() as usize > n {
+        pages.remove(&pages.nth_page(pages.n_pages() - 1));
+    }
+}
+
+/// This page, empty; a new one after the last.
+fn empty_page(pages: &adw::Carousel, page: usize, class: &str) -> gtk::Grid {
+    let there = (page < pages.n_pages() as usize).then(|| pages.nth_page(page as u32)).and_downcast::<gtk::Grid>();
+    let grid = there.unwrap_or_else(|| {
+        let grid = gtk::Grid::builder().row_homogeneous(true).column_homogeneous(true).hexpand(true).vexpand(true).css_classes([class]).build();
+        pages.append(&grid);
+        grid
+    });
+    clear(&grid);
+    grid
+}
+
+/// Keeps the tiles of a page that is not full where the others have them.
+fn empty_cell() -> gtk::Widget {
+    gtk::Box::new(gtk::Orientation::Vertical, 0).upcast()
+}
+
 fn action(actions: &gio::SimpleActionGroup, name: &str, f: impl Fn() + 'static) {
     let a = gio::SimpleAction::new(name, None);
     a.connect_activate(move |_, _| f());
@@ -89,18 +131,20 @@ impl AppGrid {
         // no paging with the mouse button: that drags apps
         let pages = adw::Carousel::builder().allow_scroll_wheel(true).allow_mouse_drag(false).vexpand(true).hexpand(true).build();
         let dots = adw::CarouselIndicatorDots::builder().carousel(&pages).halign(gtk::Align::Center).build();
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["grid-pages"]).build();
         column.append(&pages);
         column.append(&dots);
 
-        let name = gtk::EditableLabel::builder().xalign(0.5).css_classes(["folder-name"]).build();
-        let inside = gtk::Grid::builder().row_homogeneous(true).column_homogeneous(true).build();
-        let scroll = gtk::ScrolledWindow::builder().child(&inside).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).build();
+        let name = gtk::EditableLabel::builder().xalign(0.5).halign(gtk::Align::Center).tooltip_text("Rename").css_classes(["folder-name"]).build();
+        let inside = adw::Carousel::builder().allow_scroll_wheel(true).allow_mouse_drag(false).vexpand(true).hexpand(true).build();
+        let sheet = gtk::Box::builder().halign(gtk::Align::Center).overflow(gtk::Overflow::Hidden).css_classes(["folder-sheet"]).build();
+        sheet.append(&inside);
+        let inside_dots = adw::CarouselIndicatorDots::builder().carousel(&inside).halign(gtk::Align::Center).build();
         let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).halign(gtk::Align::Center).valign(gtk::Align::Center).build();
-        card.add_css_class("frosted-glass");
         card.add_css_class("folder-card");
         card.append(&name);
-        card.append(&scroll);
+        card.append(&sheet);
+        card.append(&inside_dots);
         let around = gtk::Overlay::builder().child(&gtk::Box::new(gtk::Orientation::Vertical, 0)).css_classes(["around-folder"]).visible(false).build();
         around.add_overlay(&card);
         let widget = gtk::Overlay::builder().child(&column).build();
@@ -113,8 +157,8 @@ impl AppGrid {
             around,
             card,
             name,
+            sheet,
             inside,
-            scroll,
             folders: RefCell::new(Folders::load(&file)),
             file,
             apps: RefCell::default(),
@@ -208,10 +252,12 @@ impl AppGrid {
         });
     }
 
+    /// The next or previous page, of the folder when one is open.
     fn turn(&self, by: i32) {
-        let to = self.pages.position().round() as i32 + by;
-        if (0..self.pages.n_pages() as i32).contains(&to) {
-            self.pages.scroll_to(&self.pages.nth_page(to as u32), true);
+        let pages = if self.open.borrow().is_some() { &self.inside } else { &self.pages };
+        let to = pages.position().round() as i32 + by;
+        if (0..pages.n_pages() as i32).contains(&to) {
+            pages.scroll_to(&pages.nth_page(to as u32), true);
         }
     }
 
@@ -234,29 +280,19 @@ impl AppGrid {
         let items = self.folders.borrow().items(&self.apps.borrow(), id);
         let (rows, cols) = self.mode.get();
         let per_page = ((rows * cols) as usize).max(1);
-        // the pages stay, so that it stays at the one that is looked at
-        while self.pages.n_pages() as usize > items.len().div_ceil(per_page) {
-            self.pages.remove(&self.pages.nth_page(self.pages.n_pages() - 1));
-        }
+        trim(&self.pages, items.len().div_ceil(per_page));
         for (page, chunk) in items.chunks(per_page).enumerate() {
-            let there = (page < self.pages.n_pages() as usize).then(|| self.pages.nth_page(page as u32)).and_downcast::<gtk::Grid>();
-            let grid = there.unwrap_or_else(|| {
-                let grid = gtk::Grid::builder().row_homogeneous(true).column_homogeneous(true).hexpand(true).vexpand(true).css_classes(["app-grid"]).build();
-                self.pages.append(&grid);
-                grid
-            });
+            let grid = empty_page(&self.pages, page, "app-grid");
             // on the page, not on the carousel: pages still slide in from
             // the edge of the screen
             grid.set_margin_start(self.margin.get());
             grid.set_margin_end(self.margin.get());
-            clear(&grid);
             for i in 0..per_page {
                 let (col, row) = ((i as u32 % cols) as i32, (i as u32 / cols) as i32);
-                // empty cells keep the last page's tiles where the others are
                 let cell: gtk::Widget = match chunk.get(i) {
                     Some(Item::App(app)) => self.app_tile(app).upcast(),
                     Some(Item::Folder(name, apps)) => self.folder_tile(name, apps).upcast(),
-                    None => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
+                    None => empty_cell(),
                 };
                 grid.attach(&cell, col, row, 1, 1);
             }
@@ -266,8 +302,7 @@ impl AppGrid {
 
     /// What is in the open folder; one that is gone closes.
     fn fill_card(self: &Rc<Self>) {
-        clear(&self.inside);
-        let Some(open) = self.open.borrow().clone() else { return };
+        let Some(open) = self.open.borrow().clone() else { return trim(&self.inside, 0) };
         let items = self.folders.borrow().items(&self.apps.borrow(), id);
         let apps = items.into_iter().find_map(|i| match i {
             Item::Folder(name, apps) if name == open => Some(apps),
@@ -275,8 +310,15 @@ impl AppGrid {
         });
         let Some(apps) = apps else { return self.close() };
         self.name.set_text(&open);
-        for (i, app) in apps.iter().enumerate() {
-            self.inside.attach(&self.app_tile(app), (i % COLUMNS) as i32, (i / COLUMNS) as i32, 1, 1);
+        let rows = sheet_rows(self.widget.height());
+        self.sheet.set_size_request(SHEET, SHEET - (SIDE - rows) as i32 * ROW);
+        trim(&self.inside, apps.len().div_ceil(SIDE * rows));
+        for (page, chunk) in apps.chunks(SIDE * rows).enumerate() {
+            let grid = empty_page(&self.inside, page, "folder-page");
+            for i in 0..SIDE * rows {
+                let cell = chunk.get(i).map_or_else(empty_cell, |app| self.app_tile(app).upcast());
+                grid.attach(&cell, (i % SIDE) as i32, (i / SIDE) as i32, 1, 1);
+            }
         }
     }
 
@@ -337,30 +379,47 @@ impl AppGrid {
     }
 
     fn folder_tile(self: &Rc<Self>, name: &str, apps: &[gio::AppInfo]) -> gtk::Button {
+        // the open folder in small: filled from the top left
         let icons = gtk::Grid::builder()
             .row_homogeneous(true)
             .column_homogeneous(true)
+            .row_spacing(1)
+            .column_spacing(1)
             .halign(gtk::Align::Center)
-            .width_request(96)
-            .height_request(96)
-            .css_classes(["folder-icon"])
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .vexpand(true)
             .build();
-        for i in 0..4 {
-            let image = gtk::Image::builder().pixel_size(32).hexpand(true).vexpand(true).build();
-            if let Some(icon) = apps.get(i).and_then(|a| a.icon()) {
+        for i in 0..SIDE * SIDE {
+            let image = gtk::Image::builder().pixel_size(22).build();
+            icons.attach(&image, (i % SIDE) as i32, (i / SIDE) as i32, 1, 1);
+            let Some(app) = apps.get(i) else { continue };
+            if let Some(icon) = app.icon() {
                 image.set_from_gicon(&icon);
             }
-            if apps.get(i).and_then(arriving::stands_for).is_some_and(|(_, s)| s != arriving::State::Offloaded) {
+            if arriving::stands_for(app).is_some_and(|(_, s)| s != arriving::State::Offloaded) {
                 image.add_css_class("arriving");
             }
-            icons.attach(&image, i as i32 % 2, i as i32 / 2, 1, 1);
         }
+        // the margin that app icons have around their tile
+        let margin = (96 - FOLDER) / 2;
+        let glass = gtk::Box::builder()
+            .halign(gtk::Align::Center)
+            .width_request(FOLDER)
+            .height_request(FOLDER)
+            .margin_top(margin)
+            .margin_bottom(margin)
+            .margin_start(margin)
+            .margin_end(margin)
+            .css_classes(["folder-icon"])
+            .build();
+        glass.append(&icons);
         let label = gtk::Label::builder().label(name).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(14).build();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        content.append(&icons);
+        content.append(&glass);
         content.append(&label);
         // typing goes on in the search
-        let tile = gtk::Button::builder().child(&content).halign(gtk::Align::Center).valign(gtk::Align::Center).focus_on_click(false).css_classes(["app-tile"]).build();
+        let tile = gtk::Button::builder().child(&content).halign(gtk::Align::Center).valign(gtk::Align::Center).focus_on_click(false).css_classes(["app-tile", "folder"]).build();
         let (weak, n) = (Rc::downgrade(self), name.to_string());
         tile.connect_clicked(move |_| {
             let Some(this) = weak.upgrade() else { return };
@@ -457,11 +516,13 @@ impl AppGrid {
     /// Open a folder, `edit`: to give it another name.
     fn show(self: &Rc<Self>, name: &str, edit: bool) {
         self.open.replace(Some(name.into()));
-        // it scrolls when it would not fit
-        self.scroll.set_max_content_height((self.widget.height() - 140).max(200));
+        // at its first page
+        trim(&self.inside, 0);
         self.fill_card();
         self.around.set_visible(self.open.borrow().is_some());
-        self.column.set_opacity(if self.around.is_visible() { 0.2 } else { 1.0 });
+        if self.around.is_visible() {
+            self.column.add_css_class("behind");
+        }
         if edit {
             self.name.start_editing();
         }
@@ -473,7 +534,7 @@ impl AppGrid {
         self.name.stop_editing(true);
         if self.open.take().is_some() {
             self.around.set_visible(false);
-            self.column.set_opacity(1.0);
+            self.column.remove_css_class("behind");
             (self.hooks().search)();
         }
     }
@@ -498,6 +559,11 @@ mod tests {
     /// The grid with a pointer, like a user:
     ///
     ///     tests/gui.sh
+    #[test]
+    fn a_square_where_it_fits() {
+        assert_eq!([0, 300, 420, 569, 570, 1200].map(sheet_rows), [1, 1, 1, 2, 3, 3]);
+    }
+
     #[test]
     #[ignore = "needs a display"]
     fn folders_by_hand() {
@@ -661,6 +727,31 @@ mod tests {
         hands(&["400,300".into(), "+1".into(), "300,300".into(), "8,300".into(), "w100".into(), "-1".into()]);
         hands(&[at(&tile("App17")), "+1".into(), "300,300".into(), "8,300".into(), "w900".into(), "-1".into()]);
         until("the first page", || page() == 0.0);
+
+        // a folder with more than fit on its sheet has pages of its own
+        let many: Vec<String> = (10..20).map(|i| desktop(&format!("App{i}"))).collect();
+        grid.fill(apps.clone(), (2, 5), 0);
+        grid.change(|f| {
+            f.create("Many", &many);
+        });
+        // laid out first
+        settle(300);
+        click(&tile("Many"), 1);
+        settle(300);
+        let square = grid.sheet.compute_bounds(&window).unwrap();
+        assert_eq!((square.width(), square.height()), (SHEET as f32, SHEET as f32));
+        assert_eq!((grid.inside.n_pages(), grid.inside.position()), (2, 0.0));
+        shot(&window, "folder-pages");
+        grid.turn(1);
+        until("its second page", || grid.inside.position() == 1.0);
+        assert_eq!(grid.pages.position(), 0.0);
+        shot(&window, "folder-page-2");
+        // the one on it goes, and the page with it
+        click(&tile("App19"), 3);
+        run("leave-folder", None);
+        until("one page", || grid.inside.n_pages() == 1 && grid.inside.position() == 0.0);
+        grid.close();
+        grid.change(|f| f.dissolve("Many"));
 
         // fewer apps: a page less
         grid.fill(apps[..4].to_vec(), (2, 5), 0);

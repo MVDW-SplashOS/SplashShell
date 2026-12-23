@@ -59,7 +59,9 @@ like GNOME. The same binary is also the login screen
 - **App folders** (`src/appgrid.rs`, `src/folders.rs`) - drop an app on
   another in the app grid to put both in a folder, or use the app's menu;
   drop one beside an open folder to take it out, press the folder's name to
-  change it, hold an app at the side of the screen to turn the page. Kept in
+  change it, hold an app at the side of the screen to turn the page. An open
+  folder is a square sheet of three by three apps, with pages when it has
+  more. Kept in
   `~/.config/splash-shell/folders.json`.
 - **Apps on their way** (`src/arriving.rs`) - an app the Store installs has
   its icon at once, grey, with a bar for how far it is. An offloaded app (gone
