@@ -89,6 +89,13 @@ button.notification-close { min-width: 22px; min-height: 22px; }
   box-shadow: 0 4px 14px alpha(black, 0.30);
 }
 .desktop-widget.held { opacity: 0.8; }
+/* where a widget or an icon goes that is dragged */
+.desktop-target {
+  border-radius: 24px;
+  background-color: alpha(white, 0.16);
+  box-shadow: inset 0 0 0 2px alpha(white, 0.55), 0 0 0 1px alpha(black, 0.12);
+}
+.desktop-target.small { border-radius: 18px; }
 button.widget-choice { padding: 8px; border-radius: 32px; }
 
 /* ---- folders in the app grid --------------------------------------------- */
@@ -155,6 +162,7 @@ button.widget-choice { padding: 8px; border-radius: 32px; }
 }
 .desktop-icon:hover { background-color: alpha(white, 0.14); }
 .desktop-icon:active { background-color: alpha(white, 0.24); }
+.desktop-icon.held { opacity: 0.8; }
 
 /* ---- screenshots and recordings ------------------------------------------ */
 .capture-window scrolledwindow { background: none; }

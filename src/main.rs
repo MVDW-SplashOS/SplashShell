@@ -26,6 +26,7 @@ mod background;
 mod capture;
 #[cfg(feature = "coverage")]
 mod coverage;
+mod desk;
 mod desktopicons;
 mod effects;
 mod folders;
@@ -112,7 +113,7 @@ impl Shell {
         let g = primary.geometry();
         if let Some(over) = self.backgrounds.over(&primary) {
             self.widgets.attach(&over, g.width(), g.height());
-            self.icons.attach(&over, g.height());
+            self.icons.attach(&over, g.width(), g.height());
         }
         if self.overview.uses_plugin() {
             wayfire::overview::set_layout(g.width(), g.height());
@@ -358,6 +359,11 @@ fn start(app: &adw::Application) {
         primary: RefCell::new(primary),
         watched: RefCell::default(),
     });
+    {
+        // the icons make way for the widgets
+        let icons = shell.icons.clone();
+        shell.widgets.connect_shown(move |areas| icons.set_widgets(areas));
+    }
     shell.apply_layout();
     shell.watch_geometry(&monitors);
     {

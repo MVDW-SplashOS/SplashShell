@@ -1,6 +1,8 @@
 //! Icons on the desktop: This PC, folders of the user, drives and the trash,
 //! on the primary monitor from the top right down (the widgets start at the
-//! left). Off until switched on in Settings › Desktop, which
+//! left) or where they were dragged to, which is kept in
+//! ~/.config/splash-shell/desktop-icons, one per line: `<column> <row>
+//! <which>` (desk.rs). They make way for widgets. Off until switched on in Settings › Desktop, which
 //! data/settings/com.splashos.Shell.json declares; Settings writes what was
 //! changed to a file that is read here, and followed.
 //!
@@ -9,6 +11,7 @@
 //! unmounts them. The background has no keyboard, so neither have these.
 
 use crate::apps;
+use crate::desk::{self, Area, Corner, Grid, Slot};
 use crate::layout::BAR_HEIGHT;
 use crate::system::{debounced, run, run_status};
 use gtk::prelude::*;
@@ -24,6 +27,10 @@ const DECLARED: &str = include_str!("../data/settings/com.splashos.Shell.json");
 const WIDTH: i32 = 112;
 const HEIGHT: i32 = 112;
 const MARGIN: i32 = 16;
+const GAP: i32 = 8;
+const SIZE: (i32, i32) = (WIDTH - GAP, HEIGHT - GAP);
+/// A press that moves further than this is a drag.
+const DRAG: f64 = 8.0;
 
 // ---- settings -------------------------------------------------------------
 
@@ -173,12 +180,71 @@ fn icons(on: &[String], home: &Path, dir: impl Fn(glib::UserDirectory) -> Option
     out
 }
 
-/// The n-th place on a screen of this height, from the top right down: the
-/// distance from the right and from the top.
-fn place(n: i32, height: i32) -> (i32, i32) {
-    let top = BAR_HEIGHT + MARGIN;
-    let rows = ((height - top - MARGIN) / HEIGHT).max(1);
-    (MARGIN + n / rows * WIDTH, top + n % rows * HEIGHT)
+// ---- where they are -----------------------------------------------------------
+
+type Kept = Vec<(String, Slot)>;
+
+fn grid(screen: (i32, i32)) -> Grid {
+    Grid::new(screen, BAR_HEIGHT, MARGIN, WIDTH - GAP, GAP)
+}
+
+fn places_path() -> PathBuf {
+    apps::user_config().join("splash-shell/desktop-icons")
+}
+
+fn parse(text: &str) -> Kept {
+    let line = |l: &str| {
+        let mut w = l.splitn(3, ' ');
+        let slot = desk::parse(w.next()?, w.next()?)?;
+        Some((w.next()?.to_string(), slot))
+    };
+    text.lines().filter_map(line).collect()
+}
+
+fn write(kept: &Kept) -> String {
+    kept.iter().map(|(key, slot)| format!("{} {} {key}\n", slot.col, slot.row)).collect()
+}
+
+/// What each is called in the file. A drive has another device each time.
+fn keys(icons: &[Icon]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for icon in icons {
+        let key = match &icon.target {
+            Target::Uri(uri) => uri.clone(),
+            Target::Drive(d) => format!("drive:{}", d.name.replace(char::is_control, " ")),
+        };
+        let same = (2..).map(|n| format!("{key}#{n}"));
+        let key = std::iter::once(key.clone()).chain(same).find(|k| !out.contains(k)).expect("a free name");
+        out.push(key);
+    }
+    out
+}
+
+/// A place for each: where it was put, near it when a widget is there now,
+/// or else the first that is free from the top right down. None when the
+/// screen is full.
+fn arrange(keys: &[String], kept: &Kept, grid: &Grid, widgets: &[Area]) -> Vec<Option<Slot>> {
+    let mut out = vec![None; keys.len()];
+    let mut taken = widgets.to_vec();
+    let wanted: Vec<Option<Slot>> = keys.iter().map(|k| kept.iter().find(|(key, _)| key == k).map(|(_, slot)| *slot)).collect();
+    for (out, slot) in out.iter_mut().zip(&wanted) {
+        let Some((slot, area)) = slot.map(|s| (s, grid.place(s, SIZE))).filter(|(_, a)| grid.fits(a, &taken)) else { continue };
+        *out = Some(slot);
+        taken.push(area);
+    }
+    for (i, slot) in wanted.iter().enumerate().filter(|(_, s)| s.is_some()).chain(wanted.iter().enumerate().filter(|(_, s)| s.is_none())) {
+        if out[i].is_some() {
+            continue;
+        }
+        let find = |taken: &[Area]| match slot.map(|s| grid.place(s, SIZE)) {
+            Some(a) => grid.nearest(SIZE, (a.x as f64, a.y as f64), taken),
+            None => grid.free(SIZE, Corner::TopRight, taken),
+        };
+        // better over a widget than not at all
+        out[i] = find(&taken).or_else(|| find(&taken[widgets.len()..]));
+        taken.extend(out[i].map(|s| grid.place(s, SIZE)));
+    }
+    out
 }
 
 fn trash() -> PathBuf {
@@ -188,12 +254,23 @@ fn trash() -> PathBuf {
 
 // ---- on the screen ------------------------------------------------------------
 
+struct Shown {
+    icon: Icon,
+    key: String,
+    slot: Slot,
+    tile: gtk::Box,
+}
+
 pub struct DesktopIcons {
     over: RefCell<Option<gtk::Overlay>>,
-    height: Cell<i32>,
+    screen: Cell<(i32, i32)>,
+    /// where the widgets are
+    widgets: RefCell<Vec<Area>>,
+    /// where the user put them, also those that are not there now
+    kept: RefCell<Kept>,
     on: RefCell<Vec<String>>,
     drives: RefCell<Vec<Drive>>,
-    shown: RefCell<Vec<(Icon, gtk::Box)>>,
+    shown: RefCell<Vec<Shown>>,
     menu: RefCell<Option<gtk::PopoverMenu>>,
     monitors: RefCell<Vec<gio::FileMonitor>>,
     /// follows UDisks once drives are to be shown
@@ -207,7 +284,9 @@ impl DesktopIcons {
     pub fn new() -> Rc<DesktopIcons> {
         let this = Rc::new(DesktopIcons {
             over: RefCell::default(),
-            height: Cell::new(0),
+            screen: Cell::new((0, 0)),
+            widgets: RefCell::default(),
+            kept: RefCell::new(parse(&std::fs::read_to_string(places_path()).unwrap_or_default())),
             on: RefCell::default(),
             drives: RefCell::default(),
             shown: RefCell::default(),
@@ -251,13 +330,21 @@ impl DesktopIcons {
         self.show();
     }
 
-    /// Put them over this wallpaper of a primary monitor `height` high.
-    pub fn attach(self: &Rc<Self>, over: &gtk::Overlay, height: i32) {
-        let same = self.over.borrow().as_ref() == Some(over) && self.height.get() == height;
+    /// Put them over this wallpaper of a primary monitor of this size.
+    pub fn attach(self: &Rc<Self>, over: &gtk::Overlay, width: i32, height: i32) {
+        let same = self.over.borrow().as_ref() == Some(over) && self.screen.get() == (width, height);
         if !same {
             self.clear();
             self.over.replace(Some(over.clone()));
-            self.height.set(height);
+            self.screen.set((width, height));
+            self.show();
+        }
+    }
+
+    /// The widgets are here now.
+    pub fn set_widgets(self: &Rc<Self>, areas: Vec<Area>) {
+        if *self.widgets.borrow() != areas {
+            self.widgets.replace(areas);
             self.show();
         }
     }
@@ -265,9 +352,9 @@ impl DesktopIcons {
     /// For the overview without the plugin, which is drawn by the background.
     pub fn set_opacity(&self, opacity: f64) {
         self.opacity.set(opacity);
-        for (_, tile) in self.shown.borrow().iter() {
-            tile.set_opacity(opacity);
-            tile.set_can_target(opacity == 1.0);
+        for s in self.shown.borrow().iter() {
+            s.tile.set_opacity(opacity);
+            s.tile.set_can_target(opacity == 1.0);
         }
     }
 
@@ -336,8 +423,8 @@ impl DesktopIcons {
     fn clear(&self) {
         self.close_menu();
         let Some(over) = self.over.borrow().clone() else { return };
-        for (_, tile) in self.shown.take() {
-            over.remove_overlay(&tile);
+        for s in self.shown.take() {
+            over.remove_overlay(&s.tile);
         }
     }
 
@@ -345,18 +432,19 @@ impl DesktopIcons {
         let Some(over) = self.over.borrow().clone() else { return };
         let full = std::fs::read_dir(trash()).is_ok_and(|mut d| d.next().is_some());
         let wanted = icons(&self.on.borrow(), &glib::home_dir(), glib::user_special_dir, &self.drives.borrow(), full);
-        if self.shown.borrow().iter().map(|(i, _)| i).eq(wanted.iter()) {
+        let (grid, keys) = (grid(self.screen.get()), keys(&wanted));
+        let slots = arrange(&keys, &self.kept.borrow(), &grid, &self.widgets.borrow());
+        let wanted: Vec<_> = wanted.into_iter().zip(keys).zip(slots).filter_map(|((icon, key), slot)| Some((icon, key, slot?))).collect();
+        if self.shown.borrow().iter().map(|s| (&s.icon, s.slot)).eq(wanted.iter().map(|(icon, _, slot)| (icon, *slot))) {
             return;
         }
         self.clear();
         let mut shown = Vec::new();
-        for (n, icon) in wanted.into_iter().enumerate() {
+        for (icon, key, slot) in wanted {
             let tile = self.tile(&icon);
-            let (right, top) = place(n as i32, self.height.get());
-            tile.set_margin_end(right);
-            tile.set_margin_top(top);
+            put(&tile, grid.place(slot, SIZE));
             over.add_overlay(&tile);
-            shown.push((icon, tile));
+            shown.push(Shown { icon, key, slot, tile });
         }
         self.shown.replace(shown);
         self.set_opacity(self.opacity.get());
@@ -368,10 +456,8 @@ impl DesktopIcons {
         let tile = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::Start)
-            .width_request(WIDTH - 8)
-            .height_request(HEIGHT - 8)
+            .width_request(SIZE.0)
+            .height_request(SIZE.1)
             .css_classes(["desktop-icon"])
             .build();
         tile.append(&image);
@@ -391,7 +477,89 @@ impl DesktopIcons {
             this.open_menu(&tile, &i);
         });
         tile.add_controller(right);
+        self.follow_drag(&tile);
         tile
+    }
+
+    /// Drag it to another place; an outline shows where it goes.
+    fn follow_drag(self: &Rc<Self>, tile: &gtk::Box) {
+        let drag = gtk::GestureDrag::new();
+        let target: Rc<RefCell<Option<(gtk::Box, Slot)>>> = Rc::default();
+        // the tile moves, and what the gesture says is seen from it
+        let pointer = |tile: &gtk::Widget, x: f64, y: f64| {
+            let p = tile.compute_point(&tile.parent()?, &gtk::graphene::Point::new(x as f32, y as f32))?;
+            Some((p.x() as f64, p.y() as f64))
+        };
+        // where the pointer has it, from its corner
+        let grip = Rc::new(Cell::new((0.0, 0.0)));
+        let g = grip.clone();
+        drag.connect_drag_begin(move |gesture, x, y| {
+            let Some(tile) = gesture.widget() else { return };
+            let Some((x, y)) = pointer(&tile, x, y) else { return };
+            g.set((x - tile.margin_start() as f64, y - tile.margin_top() as f64));
+        });
+        let (weak, t) = (Rc::downgrade(self), target.clone());
+        drag.connect_drag_update(move |g, dx, dy| {
+            let (Some(this), Some(tile), Some((x, y))) = (weak.upgrade(), g.widget(), g.start_point()) else { return };
+            if t.borrow().is_none() && dx.hypot(dy) <= DRAG {
+                return;
+            }
+            let Some(over) = this.over.borrow().clone() else { return };
+            let (Some((px, py)), (gx, gy)) = (pointer(&tile, x + dx, y + dy), grip.get()) else { return };
+            this.drag_to(&over, &tile, &mut t.borrow_mut(), (px - gx, py - gy));
+            // no longer a press
+            g.set_state(gtk::EventSequenceState::Claimed);
+        });
+        let weak = Rc::downgrade(self);
+        drag.connect_drag_end(move |g, _, _| {
+            let (Some(this), Some(tile), Some((outline, slot))) = (weak.upgrade(), g.widget(), target.take()) else { return };
+            if let Some(over) = outline.parent().and_downcast::<gtk::Overlay>() {
+                over.remove_overlay(&outline);
+            }
+            this.drop_at(&tile, slot);
+        });
+        tile.add_controller(drag);
+    }
+
+    fn drag_to(&self, over: &gtk::Overlay, tile: &gtk::Widget, target: &mut Option<(gtk::Box, Slot)>, (x, y): (f64, f64)) {
+        let (grid, (w, h)) = (grid(self.screen.get()), self.screen.get());
+        let mut taken = self.widgets.borrow().clone();
+        taken.extend(self.shown.borrow().iter().filter(|s| s.tile != *tile).map(|s| grid.place(s.slot, SIZE)));
+        let Some(slot) = grid.nearest(SIZE, (x, y), &taken) else { return };
+        let (outline, at) = target.get_or_insert_with(|| {
+            self.close_menu();
+            let outline = desk::outline(true);
+            over.add_overlay(&outline);
+            // above all the others
+            tile.insert_before(over, None::<&gtk::Widget>);
+            tile.add_css_class("held");
+            (outline, slot)
+        });
+        *at = slot;
+        put(outline, grid.place(slot, SIZE));
+        put(tile, Area { x: (x as i32).clamp(0, (w - SIZE.0).max(0)), y: (y as i32).clamp(0, (h - SIZE.1).max(0)), w: SIZE.0, h: SIZE.1 });
+    }
+
+    fn drop_at(self: &Rc<Self>, tile: &gtk::Widget, slot: Slot) {
+        {
+            let mut shown = self.shown.borrow_mut();
+            // they can have been built again in the meantime
+            let Some(held) = shown.iter().position(|s| s.tile == *tile) else { return };
+            let mut kept = self.kept.borrow_mut();
+            // the others stay where they are too, instead of moving up
+            for (i, s) in shown.iter().enumerate() {
+                match kept.iter_mut().find(|(key, _)| *key == s.key) {
+                    Some(k) if i == held => k.1 = slot,
+                    Some(_) => (),
+                    None => kept.push((s.key.clone(), if i == held { slot } else { s.slot })),
+                }
+            }
+            crate::widgets::save(&places_path(), &write(&kept));
+            shown[held].slot = slot;
+        }
+        tile.remove_css_class("held");
+        put(tile, grid(self.screen.get()).place(slot, SIZE));
+        self.show();
     }
 
     fn open(self: &Rc<Self>, icon: &Icon) {
@@ -444,6 +612,15 @@ impl DesktopIcons {
             menu.unparent();
         }
     }
+}
+
+/// At a place in the overlay it is in.
+fn put(w: &impl IsA<gtk::Widget>, a: Area) {
+    w.set_halign(gtk::Align::Start);
+    w.set_valign(gtk::Align::Start);
+    w.set_size_request(a.w, a.h);
+    w.set_margin_start(a.x);
+    w.set_margin_top(a.y);
 }
 
 /// Settings › Desktop.
@@ -548,12 +725,37 @@ mod tests {
 
     #[test]
     fn places() {
-        assert_eq!(place(0, 800), (MARGIN, BAR_HEIGHT + MARGIN));
-        for height in [100, 768, 1080, 2160] {
-            let all: Vec<_> = (0..20).map(|n| place(n, height)).collect();
-            assert!(height == 100 || all.iter().all(|(_, top)| top + HEIGHT <= height), "{height}");
-            assert!((1..20).all(|n| !all[..n].contains(&all[n])), "{height}");
-        }
+        let screen = grid((1280, 800));
+        let keys: Vec<String> = (0..20).map(|n| format!("file:///{n}")).collect();
+        let at = |s: Option<Slot>| s.map(|s| (s.col, s.row)).unwrap();
+        // from the top right down
+        let all = arrange(&keys, &vec![], &screen, &[]);
+        assert_eq!((at(all[0]), at(all[5]), at(all[6])), ((-1, 0), (-1, 5), (-2, 0)));
+        assert_eq!(screen.place(all[0].unwrap(), SIZE), Area { x: 1280 - 16 - 104, y: BAR_HEIGHT + MARGIN, w: 104, h: 104 });
+        // where they were put; the others around it
+        let kept = vec![(keys[1].clone(), Slot { col: 0, row: -1 }), (keys[2].clone(), Slot { col: -1, row: 0 })];
+        let all = arrange(&keys[..4], &kept, &screen, &[]);
+        assert_eq!(all.iter().map(|s| at(*s)).collect::<Vec<_>>(), [(-1, 1), (0, -1), (-1, 0), (-1, 2)]);
+        // out of the way of a widget, not far
+        let widget = Area { x: 1280 - 24 - 160, y: BAR_HEIGHT + 24, w: 160, h: 160 };
+        let all = arrange(&keys[..4], &kept, &screen, &[widget]);
+        let areas: Vec<Area> = all.iter().map(|s| screen.place(s.unwrap(), SIZE)).collect();
+        assert_eq!(at(all[1]), (0, -1));
+        assert!((0..4).all(|i| screen.fits(&areas[i], &[&areas[..i], &[widget]].concat())), "{areas:?}");
+        assert!(areas[2].x > 800 && areas[2].y < 400, "{areas:?}");
+        // a widget over everything, and a screen with room for one
+        assert!(arrange(&keys[..4], &kept, &screen, &[screen.area]).iter().all(|s| s.is_some()));
+        assert_eq!(arrange(&keys[..3], &vec![], &grid((140, 200)), &[]).iter().flatten().count(), 1);
+    }
+
+    #[test]
+    fn places_are_kept() {
+        let stick = |device: &str| Icon { name: "My Stick".into(), icon: "", target: Target::Drive(Drive { device: device.into(), name: "My Stick".into(), mount: None, removable: true }) };
+        let names = keys(&[stick("/dev/sdb1"), stick("/dev/sdc1"), Icon { name: "Trash".into(), icon: "", target: Target::Uri("trash:///".into()) }]);
+        assert_eq!(names, ["drive:My Stick", "drive:My Stick#2", "trash:///"]);
+        let kept: Kept = names.into_iter().zip([(0, 0), (-1, -3), (4, 2)]).map(|(k, (col, row))| (k, Slot { col, row })).collect();
+        assert_eq!(parse(&write(&kept)), kept);
+        assert_eq!(parse("1 x a\n1 2\n\n99999 1 a\n"), []);
     }
 
     /// The icons with a pointer, against a file manager, lsblk, udisksctl
@@ -618,7 +820,7 @@ mod tests {
 
         // off; and when drives are on, without a system bus
         let icons = DesktopIcons::new();
-        icons.attach(&over, 800);
+        icons.attach(&over, 1280, 800);
         assert!(tile("This PC").is_none());
         set(r#"{"desktop-icons": true}"#);
         until("switched on", || tile("This PC").is_some());
@@ -628,8 +830,8 @@ mod tests {
 
         std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", session);
         let icons = DesktopIcons::new();
-        icons.attach(&over, 800);
-        icons.attach(&over, 800);
+        icons.attach(&over, 1280, 800);
+        icons.attach(&over, 1280, 800);
         for name in ["This PC", "Home", "Documents", "Trash"] {
             assert!(tile(name).is_some(), "{name}");
         }
@@ -724,6 +926,25 @@ mod tests {
         pick("icon.unmount");
         until("unmounted", || says("asked", "unmount /dev/sdz1") && icons.drives.borrow()[0].mount.is_none());
 
+        // dragged to the bottom left, where it stays; the others too
+        let corner = |name: &str| tile(name).map(|t| (t.margin_start(), t.margin_top())).unwrap();
+        let trash_was = corner("Trash");
+        std::fs::remove_file(state("opened")).unwrap();
+        drag(&tile("Home").unwrap(), "40,770");
+        until("moved", || corner("Home") == (MARGIN, 800 - MARGIN - SIZE.1));
+        assert_eq!(corner("Trash"), trash_was);
+        assert!(!state("opened").exists() && every::<gtk::Box>(&over).iter().all(|b| !b.has_css_class("desktop-target")));
+        assert!(std::fs::read_to_string(places_path()).unwrap().lines().any(|l| l.starts_with("0 -1 file:")));
+        // onto another: beside it
+        drag(&tile("Documents").unwrap(), "68,732");
+        until("beside it", || corner("Documents") != corner("Home") && corner("Documents").0 < 250);
+        shot(&window, "moved");
+        // a widget comes there, and goes
+        icons.set_widgets(vec![Area { x: 24, y: 616, w: 160, h: 160 }]);
+        assert!(corner("Home") != (MARGIN, 800 - MARGIN - SIZE.1));
+        icons.set_widgets(vec![]);
+        assert_eq!(corner("Home"), (MARGIN, 800 - MARGIN - SIZE.1));
+
         // the overview comes: seen through, and nothing to press
         icons.set_opacity(0.0);
         assert!(!tile("Home").unwrap().can_target() && tile("Home").unwrap().opacity() == 0.0);
@@ -734,8 +955,8 @@ mod tests {
         set(r#"{"desktop-icons": true}"#);
         until("as before", || tile("Documents").is_some());
         // another screen; and off again
-        icons.attach(&over, 300);
-        assert_eq!(tile("Stick").unwrap().margin_end(), MARGIN + WIDTH);
+        icons.attach(&over, 1280, 300);
+        assert!(tile("Home").unwrap().margin_top() + SIZE.1 <= 300);
         set("{}");
         until("switched off", || tile("This PC").is_none());
         window.destroy();

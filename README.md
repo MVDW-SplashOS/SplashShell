@@ -79,9 +79,12 @@ like GNOME. The same binary is also the login screen
   switches (installed in `share/splashos/settings`), Settings writes them to
   `~/.config/splashos/settings/com.splashos.Shell.json`. A double click opens
   one in the file manager; a drive is mounted first (`udisksctl`), its menu
-  unmounts it.
+  unmounts it. They can be dragged, keep their place, and make way for
+  widgets.
 - **Widgets** (`src/widgets.rs`) - the same script can draw widgets on the
-  desktop: right-click the desktop, Add Widget. Scripts can show pictures
+  desktop: right-click the desktop, Add Widget. Drag one to move it: an
+  outline shows where it goes. The grid (`src/desk.rs`, also for the desktop
+  icons) starts at all four sides of the screen. Scripts can show pictures
   (`src/pictures.rs`), what the system knows (`src/sources.rs`), have parts
   to press, and show frames that a process of the app draws
   (`src/renderer.rs`). How to write all this is in the `manual` repository,

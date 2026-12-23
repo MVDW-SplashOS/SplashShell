@@ -3,14 +3,17 @@
 //! monitor.
 //!
 //! The right button on the desktop adds one; on a widget it changes the
-//! size, what it may know, or removes it. Drag to move. A press does the
-//! action the script put there, or else opens the app. Which ones there are
-//! is kept in ~/.config/splash-shell/widgets, one per line:
-//! `<desktop id> <size> <column> <row>`.
+//! size, what it may know, or removes it. Drag to move: an outline shows
+//! where it goes. A press does the action the script put there, or else
+//! opens the app. Which ones there are is kept in
+//! ~/.config/splash-shell/widgets, one per line: `<desktop id> <size>
+//! <column> <row>`, where -1 is the last column or row (desk.rs).
 
+use crate::desk::{Area, Corner, Grid, Slot};
 use crate::iconscript::{self, Action, Surface};
+use crate::layout::BAR_HEIGHT;
 use crate::liveicon::{self, Actions};
-use crate::{apps, sources};
+use crate::{apps, desk, sources};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use std::cell::{Cell, RefCell};
@@ -21,9 +24,8 @@ use std::rc::Rc;
 /// One cell of the grid, and the space between two.
 const CELL: i32 = 160;
 const GAP: i32 = 16;
-/// Around the grid; at the top also the bar.
+/// Around the grid.
 const MARGIN: i32 = 24;
-const BAR: i32 = 32;
 /// How large they are in the window to add one.
 const PREVIEW: f64 = 0.7;
 /// A press that moves further than this is a drag.
@@ -44,59 +46,29 @@ struct Placed {
     /// the desktop file, without .desktop
     app: String,
     surface: Surface,
-    col: i32,
-    row: i32,
+    slot: Slot,
 }
 
 impl Placed {
-    fn cols(&self) -> i32 {
-        (self.surface.width + GAP) / (CELL + GAP)
-    }
-
-    fn rows(&self) -> i32 {
-        (self.surface.height + GAP) / (CELL + GAP)
-    }
-
-    fn overlaps(&self, o: &Placed) -> bool {
-        self.col < o.col + o.cols() && o.col < self.col + self.cols() && self.row < o.row + o.rows() && o.row < self.row + self.rows()
-    }
-
-    /// In the grid, and on none of `others`?
-    fn fits<'a>(&self, (cols, rows): (i32, i32), mut others: impl Iterator<Item = &'a Placed>) -> bool {
-        self.col >= 0 && self.row >= 0 && self.col + self.cols() <= cols && self.row + self.rows() <= rows && !others.any(|o| self.overlaps(o))
-    }
-
-    fn position(&self) -> (f64, f64) {
-        ((MARGIN + self.col * (CELL + GAP)) as f64, (BAR + MARGIN + self.row * (CELL + GAP)) as f64)
+    fn area(&self, grid: &Grid) -> Area {
+        grid.place(self.slot, (self.surface.width, self.surface.height))
     }
 }
 
-/// Columns and rows on a screen.
-fn grid(w: i32, h: i32) -> (i32, i32) {
-    ((w - 2 * MARGIN + GAP) / (CELL + GAP), (h - BAR - 2 * MARGIN + GAP) / (CELL + GAP))
-}
-
-/// The cell of something whose corner is at `x`,`y`.
-fn cell(x: f64, y: f64) -> (i32, i32) {
-    let at = |v: f64, from: i32| ((v - from as f64) / (CELL + GAP) as f64).round() as i32;
-    (at(x, MARGIN), at(y, BAR + MARGIN))
-}
-
-/// The first free place, column by column.
-fn free(app: &str, surface: Surface, (cols, rows): (i32, i32), others: &[Placed]) -> Option<Placed> {
-    (0..cols).flat_map(|col| (0..rows).map(move |row| Placed { app: app.into(), surface, col, row })).find(|p| p.fits((cols, rows), others.iter()))
+fn grid(screen: (i32, i32)) -> Grid {
+    Grid::new(screen, BAR_HEIGHT, MARGIN, CELL, GAP)
 }
 
 fn parse(text: &str) -> Vec<Placed> {
     let line = |l: &str| {
         let mut w = l.split_whitespace();
-        Some(Placed { app: w.next()?.into(), surface: size(w.next()?)?, col: w.next()?.parse().ok().filter(|n| (0..1000).contains(n))?, row: w.next()?.parse().ok().filter(|n| (0..1000).contains(n))? })
+        Some(Placed { app: w.next()?.into(), surface: size(w.next()?)?, slot: desk::parse(w.next()?, w.next()?)? })
     };
     text.lines().filter_map(line).collect()
 }
 
 fn write(placed: &[Placed]) -> String {
-    placed.iter().map(|p| format!("{} {} {} {}\n", p.app, p.surface.size, p.col, p.row)).collect()
+    placed.iter().map(|p| format!("{} {} {} {}\n", p.app, p.surface.size, p.slot.col, p.slot.row)).collect()
 }
 
 fn file() -> PathBuf {
@@ -120,6 +92,13 @@ struct Shown {
     actions: Actions,
 }
 
+/// One that is held, and once it moves an outline of where it would go.
+struct Held {
+    placed: Placed,
+    widget: gtk::Overlay,
+    target: Option<(gtk::Box, Slot)>,
+}
+
 pub struct Widgets {
     app: adw::Application,
     layer: gtk::Fixed,
@@ -131,6 +110,7 @@ pub struct Widgets {
     /// behind a window that fills the screen; the compositor would go on
     /// asking for frames
     covered: Rc<Cell<bool>>,
+    on_shown: RefCell<Option<Box<dyn Fn(Vec<Area>)>>>,
     menu: RefCell<Option<gtk::PopoverMenu>>,
     chooser: RefCell<Option<adw::Window>>,
     _apps: gio::AppInfoMonitor,
@@ -145,6 +125,7 @@ impl Widgets {
             placed: RefCell::new(parse(&std::fs::read_to_string(file()).unwrap_or_default())),
             shown: RefCell::default(),
             covered: Rc::default(),
+            on_shown: RefCell::default(),
             menu: RefCell::default(),
             chooser: RefCell::default(),
             _apps: gio::AppInfoMonitor::get(),
@@ -184,9 +165,19 @@ impl Widgets {
         self.covered.set(covered);
     }
 
-    fn grid(&self) -> (i32, i32) {
-        let (w, h) = self.screen.get();
-        grid(w, h)
+    /// Call `f` with where they are, whenever that changes.
+    pub fn connect_shown(&self, f: impl Fn(Vec<Area>) + 'static) {
+        self.on_shown.replace(Some(Box::new(f)));
+    }
+
+    fn grid(&self) -> Grid {
+        grid(self.screen.get())
+    }
+
+    /// Where all but `not` are.
+    fn taken(&self, not: Option<&Placed>) -> Vec<Area> {
+        let grid = self.grid();
+        self.shown.borrow().iter().map(|s| &s.placed).filter(|p| Some(*p) != not).map(|p| p.area(&grid)).collect()
     }
 
     /// Build all of them again.
@@ -195,23 +186,29 @@ impl Widgets {
         for s in self.shown.take() {
             self.layer.remove(&s.widget);
         }
+        let grid = self.grid();
         let mut shown: Vec<Shown> = Vec::new();
+        let mut taken: Vec<Area> = Vec::new();
         for placed in self.placed.borrow().iter() {
             // from a larger screen: where there is room, for now
             let mut placed = placed.clone();
-            let others: Vec<Placed> = shown.iter().map(|s| s.placed.clone()).collect();
-            if !placed.fits(self.grid(), others.iter()) {
-                let Some(p) = free(&placed.app, placed.surface, self.grid(), &others) else { continue };
-                placed = p;
+            let mut area = placed.area(&grid);
+            if !grid.fits(&area, &taken) {
+                let Some(slot) = grid.nearest((area.w, area.h), (area.x as f64, area.y as f64), &taken) else { continue };
+                placed.slot = slot;
+                area = placed.area(&grid);
             }
             let Some(app) = desktop(&placed.app) else { continue };
             let Some(source) = iconscript::find(&app) else { continue };
             let (widget, actions) = liveicon::app_widget(&app, source, placed.surface, 1.0, self.covered.clone());
-            let (x, y) = placed.position();
-            self.layer.put(&widget, x, y);
+            self.layer.put(&widget, area.x as f64, area.y as f64);
+            taken.push(area);
             shown.push(Shown { placed, widget, actions });
         }
         self.shown.replace(shown);
+        if let Some(f) = &*self.on_shown.borrow() {
+            f(taken);
+        }
     }
 
     /// All that is shown is where it is kept from now on.
@@ -247,40 +244,39 @@ impl Widgets {
         });
         self.layer.add_controller(right);
 
-        // the widget that is held, and did it move?
-        let held: Rc<RefCell<Option<(Placed, gtk::Overlay, bool)>>> = Rc::default();
+        let held: Rc<RefCell<Option<Held>>> = Rc::default();
         let drag = gtk::GestureDrag::new();
         let (weak, h) = (Rc::downgrade(self), held.clone());
         drag.connect_drag_begin(move |_, x, y| {
             let Some(this) = weak.upgrade() else { return };
             h.replace(this.at(x, y).map(|i| {
                 let s = &this.shown.borrow()[i];
-                (s.placed.clone(), s.widget.clone(), false)
+                Held { placed: s.placed.clone(), widget: s.widget.clone(), target: None }
             }));
         });
         let (weak, h) = (Rc::downgrade(self), held.clone());
         drag.connect_drag_update(move |_, dx, dy| {
-            let (Some(this), Some((placed, widget, moved))) = (weak.upgrade(), &mut *h.borrow_mut()) else { return };
-            // rebuilt in the meantime
-            if widget.parent().is_none() {
-                return;
-            }
-            if !*moved && dx.hypot(dy) > DRAG {
-                *moved = true;
-                widget.add_css_class("held");
-            }
-            if *moved {
-                let (x, y) = placed.position();
-                this.layer.move_(widget, x + dx, y + dy);
+            let (Some(this), Some(held)) = (weak.upgrade(), &mut *h.borrow_mut()) else { return };
+            // not when they were built again in the meantime
+            if held.widget.parent().is_some() && (held.target.is_some() || dx.hypot(dy) > DRAG) {
+                this.drag_to(held, dx, dy);
             }
         });
         let weak = Rc::downgrade(self);
-        drag.connect_drag_end(move |g, dx, dy| {
+        drag.connect_drag_end(move |g, _, _| {
             let Some(this) = weak.upgrade() else { return };
-            let Some((placed, widget, moved)) = held.take().filter(|(_, w, _)| w.parent().is_some()) else { return };
-            if moved {
-                let (x, y) = placed.position();
-                this.drop_at(&placed, cell(x + dx, y + dy));
+            let Some(Held { placed, widget, target }) = held.take() else { return };
+            if let Some((outline, _)) = &target {
+                this.layer.remove(outline);
+            }
+            if widget.parent().is_none() {
+                return;
+            }
+            if let Some((_, slot)) = target {
+                match this.kept(&placed) {
+                    Some(i) => this.change(|p| p[i] = Placed { slot, ..placed }),
+                    None => this.show(),
+                }
             } else if let Some((x, y)) = g.start_point() {
                 let Some(p) = this.layer.compute_point(&widget, &graphene::Point::new(x as f32, y as f32)) else { return };
                 this.press(&placed, p.x() as f64, p.y() as f64);
@@ -289,14 +285,25 @@ impl Widgets {
         self.layer.add_controller(drag);
     }
 
-    /// Back to where it was when there is no room.
-    fn drop_at(self: &Rc<Self>, from: &Placed, (col, row): (i32, i32)) {
-        let to = Placed { col, row, ..from.clone() };
-        let fits = to.fits(self.grid(), self.shown.borrow().iter().map(|s| &s.placed).filter(|p| *p != from));
-        match self.kept(from) {
-            Some(i) if fits => self.change(|p| p[i] = to),
-            _ => self.show(),
-        }
+    /// The widget goes along with the pointer, the outline to the nearest
+    /// place with room for it.
+    fn drag_to(&self, held: &mut Held, dx: f64, dy: f64) {
+        let (grid, from) = (self.grid(), held.placed.area(&self.grid()));
+        let (outline, slot) = held.target.get_or_insert_with(|| {
+            let outline = desk::outline(false);
+            outline.set_size_request(from.w, from.h);
+            self.layer.put(&outline, from.x as f64, from.y as f64);
+            // below all of them, and the one that is held above
+            outline.insert_after(&self.layer, None::<&gtk::Widget>);
+            held.widget.insert_before(&self.layer, None::<&gtk::Widget>);
+            held.widget.add_css_class("held");
+            (outline, held.placed.slot)
+        });
+        let (x, y) = (from.x as f64 + dx, from.y as f64 + dy);
+        self.layer.move_(&held.widget, x, y);
+        *slot = grid.nearest((from.w, from.h), (x, y), &self.taken(Some(&held.placed))).unwrap_or(held.placed.slot);
+        let to = grid.place(*slot, (from.w, from.h));
+        self.layer.move_(outline, to.x as f64, to.y as f64);
     }
 
     fn press(&self, placed: &Placed, x: f64, y: f64) {
@@ -387,14 +394,14 @@ impl Widgets {
         }
     }
 
-    /// Where it is, or in the first place where the new size fits.
+    /// Where it is, or in the nearest place where the new size fits.
     fn resize(self: &Rc<Self>, from: &Placed, surface: Surface) {
         let Some(i) = self.kept(from) else { return };
-        let others: Vec<Placed> = self.shown.borrow().iter().map(|s| s.placed.clone()).filter(|p| p != from).collect();
-        let here = Placed { surface, ..from.clone() };
-        let to = if here.fits(self.grid(), others.iter()) { Some(here) } else { free(&from.app, surface, self.grid(), &others) };
-        match to {
-            Some(to) => self.change(|p| p[i] = to),
+        let (grid, taken) = (self.grid(), self.taken(Some(from)));
+        let area = Placed { surface, ..from.clone() }.area(&grid);
+        let slot = if grid.fits(&area, &taken) { Some(from.slot) } else { grid.nearest((area.w, area.h), (area.x as f64, area.y as f64), &taken) };
+        match slot {
+            Some(slot) => self.change(|p| p[i] = Placed { app: from.app.clone(), surface, slot }),
             None => self.tell("There is no room for this size on the desktop."),
         }
     }
@@ -460,11 +467,10 @@ impl Widgets {
     }
 
     fn add(self: &Rc<Self>, id: &str, surface: Surface) {
-        let others: Vec<Placed> = self.shown.borrow().iter().map(|s| s.placed.clone()).collect();
-        let Some(placed) = free(id, surface, self.grid(), &others) else {
+        let Some(slot) = self.grid().free((surface.width, surface.height), Corner::TopLeft, &self.taken(None)) else {
             return self.tell("There is no room for this widget on the desktop.");
         };
-        self.change(|p| p.push(placed));
+        self.change(|p| p.push(Placed { app: id.into(), surface, slot }));
         let Some(window) = self.chooser.take() else { return };
         // it is on the desktop and works; may it know the rest?
         let app = desktop(id);
@@ -553,46 +559,23 @@ mod tests {
     use super::*;
 
     fn placed(size: &str, col: i32, row: i32) -> Placed {
-        Placed { app: "org.x.App".into(), surface: super::size(size).unwrap(), col, row }
+        Placed { app: "org.x.App".into(), surface: super::size(size).unwrap(), slot: Slot { col, row } }
     }
 
     #[test]
-    fn sizes_and_grid() {
+    fn sizes() {
         assert_eq!(SIZES.map(|s| (s.width, s.height)), [(160, 160), (336, 160), (336, 336)]);
-        assert_eq!(SIZES.map(|s| placed(s.size, 0, 0)).map(|p| (p.cols(), p.rows())), [(1, 1), (2, 1), (2, 2)]);
-        // all of it is on the screen, and not below the bar
-        for (w, h) in [(1280, 800), (1920, 1080), (3840, 2160)] {
-            let (cols, rows) = grid(w, h);
-            let (x, y) = placed("small", cols - 1, rows - 1).position();
-            assert!(cols > 5 && rows > 2 && x as i32 + CELL + MARGIN <= w && y as i32 + CELL + MARGIN <= h);
-        }
-        assert!(placed("small", 0, 0).position().1 as i32 >= BAR);
-        for at in [(0, 0), (3, 2)] {
-            let (x, y) = placed("small", at.0, at.1).position();
-            assert_eq!(cell(x + 60.0, y - 60.0), at);
-        }
-    }
-
-    #[test]
-    fn finds_room() {
-        let grid = (3, 2);
-        let mut all = Vec::new();
-        for (size, at) in [("medium", (0, 0)), ("small", (0, 1)), ("small", (1, 1)), ("small", (2, 0)), ("small", (2, 1))] {
-            let p = free("org.x.App", super::size(size).unwrap(), grid, &all).unwrap();
-            assert_eq!((p.col, p.row), at);
-            all.push(p);
-        }
-        assert_eq!(free("org.x.App", SIZES[0], grid, &all), None);
-        assert_eq!(free("org.x.App", SIZES[2], (1, 5), &[]), None);
-        assert!(!placed("small", 1, 0).fits(grid, all.iter()));
-        assert!(!placed("medium", 2, 0).fits(grid, [].iter()));
-        assert!(!placed("small", -1, 0).fits(grid, [].iter()));
+        let grid = grid((1280, 800));
+        // a large one is as wide as two small ones beside each other
+        let (a, b, large) = (placed("small", 0, 0).area(&grid), placed("small", 1, 1).area(&grid), placed("large", 0, 0).area(&grid));
+        assert_eq!((large.x, large.y, large.x + large.w, large.y + large.h), (a.x, a.y, b.x + b.w, b.y + b.h));
+        assert!(a.y >= BAR_HEIGHT);
     }
 
     #[test]
     fn is_kept() {
-        let all = vec![placed("small", 0, 0), placed("large", 4, 1)];
+        let all = vec![placed("small", 0, 0), placed("large", 4, 1), placed("medium", -1, -2)];
         assert_eq!(parse(&write(&all)), all);
-        assert_eq!(parse("a small 1\nb huge 1 1\nc small -1 0\nd small 1 9999999\n\n"), []);
+        assert_eq!(parse("a small 1\nb huge 1 1\nc small x 0\nd small 1 9999999\n\n"), []);
     }
 }
