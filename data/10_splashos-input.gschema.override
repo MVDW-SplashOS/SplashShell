@@ -8,3 +8,7 @@ repeat-interval=25
 natural-scroll=false
 disable-while-typing=false
 click-method='default'
+
+# The screen stays on until somebody chooses otherwise.
+[org.gnome.desktop.session]
+idle-delay=0

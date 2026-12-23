@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="com.splashos.power" path="/com/splashos/power/">
+    <key name="sleep-plugged-in" type="u">
+      <default>0</default>
+      <summary>Sleep when plugged in</summary>
+      <description>Seconds without anybody using the computer, plugged in, until it goes to sleep. 0: never. SplashShell follows it, Settings' Power page changes it.</description>
+    </key>
+    <key name="sleep-on-battery" type="u">
+      <default>0</default>
+      <summary>Sleep on battery</summary>
+      <description>The same while it runs on its battery.</description>
+    </key>
+    <key name="power-button" type="s">
+      <choices>
+        <choice value="power-off"/>
+        <choice value="suspend"/>
+        <choice value="nothing"/>
+      </choices>
+      <default>'power-off'</default>
+      <summary>What the power button does</summary>
+      <description>power-off leaves the button to systemd-logind.</description>
+    </key>
+  </schema>
+</schemalist>

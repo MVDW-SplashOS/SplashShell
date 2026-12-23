@@ -1,5 +1,6 @@
 //! The keyboard, mouse and touchpad settings (Settings › Keyboard, Mouse &
-//! Touchpad) in Wayfire. They are GNOME's own keys, so other tools that know
+//! Touchpad), the size of the pointer (Accessibility) and when the screen goes
+//! off (Power) in Wayfire. They are GNOME's own keys, so other tools that know
 //! those work too. A key nobody has set leaves what wayfire.ini says;
 //! data/10_splashos-input.gschema.override makes the defaults say the same.
 
@@ -15,7 +16,10 @@ const KEYBOARD: &str = "org.gnome.desktop.peripherals.keyboard";
 const MOUSE: &str = "org.gnome.desktop.peripherals.mouse";
 const TOUCHPAD: &str = "org.gnome.desktop.peripherals.touchpad";
 
-const OPTIONS: [&str; 16] = [
+const INTERFACE: &str = "org.gnome.desktop.interface";
+const SESSION: &str = "org.gnome.desktop.session";
+
+const OPTIONS: [&str; 18] = [
     "input/xkb_layout",
     "input/xkb_variant",
     "input/xkb_options",
@@ -32,6 +36,8 @@ const OPTIONS: [&str; 16] = [
     "input/disable_touchpad_while_typing",
     "input/click_method",
     "input/scroll_method",
+    "input/cursor_size",
+    "idle/dpms_timeout",
 ];
 
 /// A keyboard has room for this many layouts at once (XKB groups).
@@ -108,6 +114,9 @@ fn options(own: &Map<String, Value>, get: impl Fn(&str, &str) -> Option<Variant>
             _ => Some("two-finger".into()),
         },
     );
+    put("input/cursor_size", get(INTERFACE, "cursor-size").and_then(|v| v.get::<i32>()).map(|s| s.clamp(16, 256).to_string()));
+    // (-1: never)
+    put("idle/dpms_timeout", number(SESSION, "idle-delay").map(|s| if s == 0 { -1 } else { i64::from(s) }.to_string()));
     out
 }
 
@@ -118,7 +127,7 @@ pub fn follow() {
     let own = effects::own_options(&kept, &session, OPTIONS, effects::ask);
     let Some(source) = gio::SettingsSchemaSource::default() else { return };
     let settings: Rc<Vec<(&str, gio::Settings)>> = Rc::new(
-        [SOURCES, KEYBOARD, MOUSE, TOUCHPAD]
+        [SOURCES, KEYBOARD, MOUSE, TOUCHPAD, INTERFACE, SESSION]
             .into_iter()
             .filter_map(|id| Some((id, gio::Settings::new_full(&source.lookup(id, true)?, None::<&gio::SettingsBackend>, None))))
             .collect(),
@@ -186,6 +195,13 @@ mod tests {
         assert_eq!(chosen(&[(KEYBOARD, "repeat-interval", 25u32.to_variant()), (KEYBOARD, "delay", 300u32.to_variant())])["input/kb_repeat_rate"], "40");
         assert_eq!(chosen(&[(KEYBOARD, "repeat-interval", 0u32.to_variant())])["input/kb_repeat_rate"], "200");
         assert_eq!(chosen(&[(KEYBOARD, "repeat-interval", 25u32.to_variant()), (KEYBOARD, "repeat", false.to_variant())])["input/kb_repeat_rate"], "0");
+    }
+
+    #[test]
+    fn screen() {
+        let c = chosen(&[(INTERFACE, "cursor-size", 48i32.to_variant()), (SESSION, "idle-delay", 300u32.to_variant())]);
+        assert_eq!(Value::Object(c), serde_json::json!({ "input/cursor_size": "48", "idle/dpms_timeout": "300" }));
+        assert_eq!(chosen(&[(SESSION, "idle-delay", 0u32.to_variant())])["idle/dpms_timeout"], "-1");
     }
 
     #[test]

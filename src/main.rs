@@ -46,6 +46,7 @@ mod osd;
 mod overview;
 mod pictures;
 mod qslayout;
+mod power;
 mod quicksettings;
 mod recorder;
 mod renderer;
@@ -87,6 +88,7 @@ struct Shell {
     widgets: Rc<widgets::Widgets>,
     icons: Rc<desktopicons::DesktopIcons>,
     screenshots: Rc<screenshot::Screenshots>,
+    sleeper: Option<Rc<power::Sleeper>>,
     primary: RefCell<gdk::Monitor>,
     /// monitors whose resizing we follow
     watched: RefCell<Vec<glib::WeakRef<gdk::Monitor>>>,
@@ -244,6 +246,11 @@ fn main() -> glib::ExitCode {
                     Some("--volume-mute") => shell.quick.volume_mute(),
                     Some("--brightness-up") => shell.quick.brightness_up(),
                     Some("--brightness-down") => shell.quick.brightness_down(),
+                    Some("--power-button") => {
+                        if let Some(s) = &shell.sleeper {
+                            s.button();
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -334,6 +341,7 @@ fn start(app: &adw::Application) {
     let screenshots = screenshot::Screenshots::new(app, self::monitors);
     bar.connect_screenshots(&screenshots);
     let shell = Rc::new(Shell {
+        sleeper: power::Sleeper::new(),
         overview: overview.clone(),
         quick: bar.quick.clone(),
         bar: bar.clone(),

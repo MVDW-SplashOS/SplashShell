@@ -184,12 +184,12 @@ pub fn new(app: &adw::Application, monitor: &gdk::Monitor, osd: Rc<Osd>, notes: 
         .popover(&cal_popover)
         .build();
     clock_button.add_css_class("panel-button");
+    let desktop = gtk::gio::Settings::new("org.gnome.desktop.interface");
     let tick = {
         let clock = clock.clone();
         move || {
             if let Ok(now) = glib::DateTime::now_local() {
-                // GNOME's default: "Dec 11  21:30"
-                clock.set_text(&now.format("%b %-d  %H:%M").map(|s| s.to_string()).unwrap_or_default());
+                clock.set_text(&now.format(&clock_format(|key| desktop.boolean(key), desktop.string("clock-format") == "12h")).map(|s| s.to_string()).unwrap_or_default());
             }
         }
     };
@@ -273,5 +273,28 @@ fn system_action(action: &str) {
         "reboot" => crate::logind::power("Reboot"),
         "poweroff" => crate::logind::power("PowerOff"),
         _ => {}
+    }
+}
+
+/// GNOME's: "Dec 11  21:30", and with the day of the week, seconds, AM and PM.
+fn clock_format(on: impl Fn(&str) -> bool, twelve: bool) -> String {
+    let day = if on("clock-show-weekday") { "%a " } else { "" };
+    let date = if on("clock-show-date") { "%b %-d" } else { "" };
+    let seconds = if on("clock-show-seconds") { ":%S" } else { "" };
+    let time = if twelve { format!("%-I:%M{seconds} %p") } else { format!("%H:%M{seconds}") };
+    let before = format!("{day}{date}");
+    if before.is_empty() { time } else { format!("{}  {time}", before.trim_end()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clock_format;
+
+    #[test]
+    fn clocks() {
+        assert_eq!(clock_format(|k| k == "clock-show-date", false), "%b %-d  %H:%M");
+        assert_eq!(clock_format(|_| true, true), "%a %b %-d  %-I:%M:%S %p");
+        assert_eq!(clock_format(|k| k == "clock-show-weekday", false), "%a  %H:%M");
+        assert_eq!(clock_format(|_| false, false), "%H:%M");
     }
 }

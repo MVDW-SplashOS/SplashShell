@@ -99,6 +99,7 @@ pub struct Notifications {
     /// told (unread, quiet)
     changed: RefCell<Vec<Changed>>,
     quiet_switch: gtk::Switch,
+    settings: gio::Settings,
 }
 
 impl Notifications {
@@ -125,7 +126,12 @@ impl Notifications {
         let pages = gtk::Stack::builder().vexpand(true).build();
         pages.add_named(&nothing, Some("empty"));
         pages.add_named(&scroll, Some("list"));
-        let quiet = gtk::Switch::builder().valign(gtk::Align::Center).active(quiet_file().exists()).build();
+        let settings = gio::Settings::new(SCHEMA);
+        // where it was kept before
+        if std::fs::remove_file(quiet_file()).is_ok() {
+            let _ = settings.set_boolean(BANNERS, false);
+        }
+        let quiet = gtk::Switch::builder().valign(gtk::Align::Center).active(!settings.boolean(BANNERS)).build();
         let label = gtk::Label::builder().label("Do Not Disturb").mnemonic_widget(&quiet).build();
         let clear = gtk::Button::builder().label("Clear").halign(gtk::Align::End).hexpand(true).build();
         clear.add_css_class("glass");
@@ -139,16 +145,23 @@ impl Notifications {
 
         let n = Rc::new(Notifications {
             window, motion, holder, panel, list, pages, clear, bus: RefCell::default(), notes: RefCell::default(), waiting: RefCell::default(), shown: Cell::default(), timer: RefCell::default(),
-            animation: RefCell::default(), last_id: Cell::new(0), unread: Cell::new(false), quiet: Cell::new(quiet.is_active()), overview: Cell::new(false), changed: RefCell::default(), quiet_switch: quiet.clone(),
+            animation: RefCell::default(), last_id: Cell::new(0), unread: Cell::new(false), quiet: Cell::new(quiet.is_active()), overview: Cell::new(false), changed: RefCell::default(), quiet_switch: quiet.clone(), settings: settings.clone(),
+        });
+        // Settings has the same switch
+        let weak = Rc::downgrade(&n);
+        settings.connect_changed(Some(BANNERS), move |s, _| {
+            if let Some(n) = weak.upgrade() {
+                n.quiet_switch.set_active(!s.boolean(BANNERS));
+            }
         });
         let weak = Rc::downgrade(&n);
         quiet.connect_active_notify(move |s| {
             let Some(n) = weak.upgrade() else { return };
             n.quiet.set(s.is_active());
-            let p = quiet_file();
-            let r = if s.is_active() { p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&p, "")) } else { std::fs::remove_file(&p) };
-            if let Err(e) = r {
-                eprintln!("splash-shell: cannot save Do Not Disturb to {}: {e}", p.display());
+            if n.settings.boolean(BANNERS) == s.is_active() {
+                if let Err(e) = n.settings.set_boolean(BANNERS, !s.is_active()) {
+                    eprintln!("splash-shell: cannot save Do Not Disturb: {e}");
+                }
             }
             n.tell();
         });
@@ -268,6 +281,7 @@ impl Notifications {
         let hint = |k: &str| hints.lookup_value(k, None);
         let flag = |k: &str| hint(k).is_some_and(|v| v.get::<bool>().unwrap_or(false));
         let app = hint("desktop-entry").and_then(|v| v.get::<String>()).and_then(|id| desktop_entry(&id));
+        let allowed = app.as_ref().and_then(|a| a.id()).map_or(Allowed::All, |id| self.allowed(&id));
         let app_name = app.as_ref().map(|a| a.display_name().to_string()).unwrap_or_else(|| text(0, 60));
         let actions: Vec<String> = args.child_value(5).get().unwrap_or_default();
         let pairs: Vec<(String, String)> = actions.chunks_exact(2).map(|p| (p[0].clone(), p[1].chars().take(40).collect())).collect();
@@ -279,6 +293,9 @@ impl Notifications {
             self.last_id.set(self.last_id.get().checked_add(1).unwrap_or(1));
             self.last_id.get()
         };
+        if allowed == Allowed::Nothing {
+            return id;
+        }
         // in the order of the specification
         let picture = ["image-data", "image_data"]
             .iter()
@@ -313,7 +330,7 @@ impl Notifications {
             // new text in the banner that is there
             self.fill_banner(id);
             self.start_timer(BANNER);
-        } else if (!self.quiet.get() || urgent) && !self.panel.is_mapped() {
+        } else if ((!self.quiet.get() && allowed == Allowed::All) || urgent) && !self.panel.is_mapped() {
             let mut w = self.waiting.borrow_mut();
             w.retain(|x| *x != id);
             if urgent {
@@ -334,6 +351,24 @@ impl Notifications {
         }
         self.tell();
         id
+    }
+
+    /// What Settings › Notifications says about an app. One that is new is
+    /// written down, so that it is on that page (as GNOME does).
+    fn allowed(&self, desktop_id: &str) -> Allowed {
+        let id = munge(desktop_id);
+        let mut known: Vec<String> = self.settings.strv("application-children").iter().map(|s| s.to_string()).collect();
+        let app = gio::Settings::with_path(&format!("{SCHEMA}.application"), &format!("/org/gnome/desktop/notifications/application/{id}/"));
+        if !known.contains(&id) {
+            known.push(id);
+            let _ = app.set_string("application-id", desktop_id);
+            let _ = self.settings.set_strv("application-children", known);
+        }
+        match (app.boolean("enable"), app.boolean("show-banners")) {
+            (false, _) => Allowed::Nothing,
+            (_, false) => Allowed::List,
+            _ => Allowed::All,
+        }
     }
 
     /// The oldest go when there are too many.
@@ -567,7 +602,24 @@ impl Notifications {
     }
 }
 
-/// There: Do Not Disturb is on.
+const SCHEMA: &str = "org.gnome.desktop.notifications";
+/// Off: Do Not Disturb is on.
+const BANNERS: &str = "show-banners";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Allowed {
+    All,
+    /// in the list, without a banner
+    List,
+    Nothing,
+}
+
+/// "org.x.App.desktop" → "org-x-app", as GNOME names the settings of an app.
+fn munge(desktop_id: &str) -> String {
+    desktop_id.trim_end_matches(".desktop").to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// There, of an older version: Do Not Disturb is on.
 fn quiet_file() -> PathBuf {
     glib::user_config_dir().join("splash-shell").join("do-not-disturb")
 }
@@ -716,6 +768,7 @@ mod tests {
     #[test]
     fn names() {
         assert!(desktop_entry("../../x").is_none() && desktop_entry("").is_none());
+        assert_eq!(munge("org.gnome.Maps_2.desktop"), "org-gnome-maps-2");
         assert!(icon("").is_none() && icon("/dev/zero").is_none() && icon("file:///nowhere.png").is_none());
         assert!(matches!(icon("mail-unread"), Some(Picture::Icon(_))));
         assert_eq!(ago(glib::real_time() / 1_000_000 - 125), "2 min ago");

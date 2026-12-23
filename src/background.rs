@@ -249,7 +249,7 @@ impl Backgrounds {
             ready();
         });
         let weak = Rc::downgrade(self);
-        *self.watch.borrow_mut() = wallpaper::watch(move || {
+        let again = move || {
             let weak = weak.clone();
             glib::spawn_future_local(async move {
                 // a broken new image keeps the old one up
@@ -258,7 +258,14 @@ impl Backgrounds {
                     this.show(Some(texture));
                 }
             });
-        });
+        };
+        if let Some(chosen) = wallpaper::background() {
+            let again = again.clone();
+            chosen.connect_changed(Some("picture-uri"), move |_, _| again());
+            // for as long as the shell runs
+            std::mem::forget(chosen);
+        }
+        *self.watch.borrow_mut() = wallpaper::watch(again);
     }
 }
 

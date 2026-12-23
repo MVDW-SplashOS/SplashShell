@@ -118,15 +118,44 @@ pub fn update() -> Result<(), String> {
 
 /// Read and decode the cached image off the main thread (a UHD JPEG takes
 /// a while, longer on software rendering machines).
+///
+/// The user's own picture (Settings › Appearance) comes first; when it is gone
+/// (a USB stick), the image of the day is there again.
 pub async fn load() -> Option<gdk::Texture> {
+    let own = own_picture();
     let path = image_path();
     gio::spawn_blocking(move || {
+        if let Some(t) = own.and_then(|p| read(&p)) {
+            return Some(t);
+        }
         let bytes = std::fs::read(path).ok()?;
         gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok()
     })
     .await
     .ok()
     .flatten()
+}
+
+/// GNOME's keys for the background.
+pub fn background() -> Option<gio::Settings> {
+    let schema = gio::SettingsSchemaSource::default()?.lookup("org.gnome.desktop.background", true)?;
+    Some(gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None))
+}
+
+/// Only what somebody chose: the default is a picture of GNOME.
+fn own_picture() -> Option<PathBuf> {
+    let uri = background()?.user_value("picture-uri")?.get::<String>()?;
+    gio::File::for_uri(&uri).path().filter(|p| p.is_file())
+}
+
+/// Any picture there is a loader for, not bigger than a screen needs.
+fn read(path: &Path) -> Option<gdk::Texture> {
+    const MOST: i32 = 5120;
+    let (_, w, h) = gtk::gdk_pixbuf::Pixbuf::file_info(path)?;
+    let p = if w > MOST || h > MOST { gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, MOST, MOST, true) } else { gtk::gdk_pixbuf::Pixbuf::from_file(path) };
+    let p = p.ok()?.apply_embedded_orientation()?;
+    let format = if p.has_alpha() { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
+    Some(gdk::MemoryTexture::new(p.width(), p.height(), format, &p.read_pixel_bytes(), p.rowstride() as usize).upcast())
 }
 
 /// Width of the blurred wallpaper. It is only ever seen blurred and

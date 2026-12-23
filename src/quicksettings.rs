@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+/// GNOME's key for the percentage next to the battery
+const PERCENT: &str = "show-battery-percentage";
 const VOLUME_STEP: f64 = 0.05;
 const BRIGHTNESS_STEP: f64 = 0.05;
 /// of the menu, whichever page: .quick-settings in style.css with its padding
@@ -47,6 +49,9 @@ pub struct QuickSettings {
     net_icon: gtk::Image,
     vol_icon: gtk::Image,
     bat_icon: gtk::Image,
+    /// next to it, when Settings › Power says so
+    bat_percent: gtk::Label,
+    desktop: gtk::gio::Settings,
     mic_icon: gtk::Image,
     // main page
     bat_box: gtk::Box,
@@ -133,6 +138,9 @@ impl QuickSettings {
         status.append(&net_icon);
         status.append(&vol_icon);
         status.append(&bat_icon);
+        let bat_percent = gtk::Label::builder().visible(false).css_classes(["numeric"]).build();
+        status.append(&bat_percent);
+        let desktop = gtk::gio::Settings::new("org.gnome.desktop.interface");
         status.append(&gtk::Image::from_icon_name("system-shutdown-symbolic"));
 
         // ---- main page ------------------------------------------------------
@@ -347,6 +355,8 @@ impl QuickSettings {
             net_icon,
             vol_icon,
             bat_icon,
+            bat_percent,
+            desktop,
             mic_icon,
             bat_box,
             bat_page_icon,
@@ -512,6 +522,12 @@ impl QuickSettings {
         let q = qs.clone();
         system::net_watch(move || q.refresh_net());
         let q = qs.clone();
+        let weak = Rc::downgrade(&qs);
+        qs.desktop.connect_changed(Some(PERCENT), move |_, _| {
+            if let Some(q) = weak.upgrade() {
+                q.show_percent();
+            }
+        });
         let power = Power::new(move |b| q.show_battery(&b));
         *qs._power.borrow_mut() = Some(power);
         qs.refresh_volume();
@@ -539,6 +555,7 @@ impl QuickSettings {
         self.net_icon.set_visible(l.shows("bar-network"));
         self.vol_icon.set_visible(l.shows("bar-volume"));
         self.bat_icon.set_visible(l.shows("bar-battery") && self.has_battery.get());
+        self.show_percent();
     }
 
     fn show_slots(&self, l: &Layout) {
@@ -691,6 +708,7 @@ impl QuickSettings {
         self.has_battery.set(b.present);
         self.bat_icon.set_visible(b.present && self.editor.layout.borrow().shows("bar-battery"));
         self.bat_box.set_visible(b.present);
+        self.show_percent();
         if !b.present {
             return;
         }
@@ -704,8 +722,14 @@ impl QuickSettings {
         } else {
             format!("{pct} %")
         };
+        self.bat_percent.set_text(&format!("{pct} %"));
         self.bat_label.set_text(&text);
         self.bat_icon.set_tooltip_text(Some(&text));
+    }
+
+    /// Only next to the icon.
+    fn show_percent(&self) {
+        self.bat_percent.set_visible(self.bat_icon.get_visible() && self.desktop.boolean(PERCENT));
     }
 
     // ---- network ----------------------------------------------------------------
