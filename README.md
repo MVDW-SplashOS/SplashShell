@@ -49,9 +49,14 @@ like GNOME. The same binary is also the login screen
   searches the apps; Enter launches the first.
 - **Live app icons** - the clock's icon shows the time (hands and all), the
   calendar's today's date, in the dash and the app grid. Any app can have
-  one: `X-SplashOS-LiveIcon=clock` (or `calendar`) and
-  `X-SplashOS-LiveIconFace=<icon without hands or digits>` in its desktop
-  file; see `src/liveicon.rs` for the geometry.
+  one, animated if it likes, by shipping a script:
+  `share/splashos/live/<desktop id>/main.rhai` (`src/iconscript.rs`).
+- **Widgets** (`src/widgets.rs`) - the same script can draw widgets on the
+  desktop: right-click the desktop, Add Widget. Scripts can show pictures
+  (`src/pictures.rs`), what the system knows (`src/sources.rs`), have parts
+  to press, and show frames that a process of the app draws
+  (`src/renderer.rs`). How to write all this is in the `manual` repository,
+  `developer-manual/`; `splash-shell --preview` draws a frame to a picture.
 - **GNOME gestures and shortcuts** - the top-left hot corner opens the
   overview; three-finger swipe up: overview, again: app grid, down: back;
   three-finger left/right: switch workspace (`vswipe`); `Super`+scroll
@@ -212,6 +217,7 @@ day against a fake curl, nmcli/wpctl parsing, layout, app search, the boot
 picture):
 
     cargo test
+    env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -a cargo test scripted_icon -- --ignored   # needs a display
 
 The splash-displays plugin has a unit test (`meson test -C plugin/build`)
 and a test in the image's own Wayfire, headless, with virtual monitors:

@@ -205,6 +205,11 @@ impl Backgrounds {
         self.surfaces.borrow().iter().find(|(m, _, _)| m == monitor).map(|(_, _, wall)| wall.clone())
     }
 
+    /// What is laid over the wallpaper of `monitor`.
+    pub fn over(&self, monitor: &gdk::Monitor) -> Option<gtk::Overlay> {
+        self.surfaces.borrow().iter().find(|(m, _, _)| m == monitor).and_then(|(_, window, _)| window.child()).and_downcast()
+    }
+
     /// Call `f` with the blurred wallpaper whenever there is a new one
     /// (and right away if there is one already).
     pub fn connect_blurred(&self, f: impl Fn(&gdk::Texture) + 'static) {
@@ -270,6 +275,7 @@ fn surface(app: &adw::Application, monitor: &gdk::Monitor) -> (gtk::ApplicationW
     }
     window.set_exclusive_zone(-1);
     let wall = Wallpaper::new();
-    window.set_child(Some(&wall));
+    // the widgets lie over it
+    window.set_child(Some(&gtk::Overlay::builder().child(&wall).build()));
     (window, wall)
 }

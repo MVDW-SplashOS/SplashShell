@@ -53,3 +53,14 @@ button.notification-close { min-width: 22px; min-height: 22px; }
 
 .tray-item { padding-left: 7px; padding-right: 7px; }
 .tray-item.attention { color: #ff7800; }
+
+/* ---- desktop widgets ----------------------------------------------------- */
+
+/* the colour is seen below a script that does not draw, or fails */
+.desktop-widget {
+  border-radius: 24px;
+  background-color: alpha(#16213a, 0.78);
+  box-shadow: 0 4px 14px alpha(black, 0.30);
+}
+.desktop-widget.held { opacity: 0.8; }
+button.widget-choice { padding: 8px; border-radius: 32px; }

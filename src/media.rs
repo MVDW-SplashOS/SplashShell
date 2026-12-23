@@ -2,8 +2,10 @@
 //! (MPRIS: music and video apps, browsers) with the cover, the buttons and
 //! the position. The card takes the colour of the cover.
 
+use crate::sources;
 use gtk::prelude::*;
 use gtk::{gdk, gdk_pixbuf, gio, glib, pango};
+use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -128,6 +130,13 @@ impl Media {
             }
         }
         self.widget.set_visible(self.pages.n_pages() > 0);
+        // for widgets: what plays, or else what could
+        let players = self.players.borrow();
+        let first = players.values().filter(|p| p.is_useful()).max_by_key(|p| p.status() == "Playing");
+        sources::publish("media", first.map_or(Value::Null, |p| {
+            let (t, app) = (p.track(), p.app.borrow().as_ref().map(|a| a.display_name().to_string()));
+            json!({ "title": t.title, "artist": t.artist, "playing": p.status() == "Playing", "app": app })
+        }));
     }
 }
 

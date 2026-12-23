@@ -13,9 +13,11 @@ use crate::notify::Notifications;
 use crate::osd::Osd;
 use crate::qslayout::{Editor, Layout, MENU};
 use crate::tray::Tray;
+use crate::sources;
 use crate::system::{self, Backlight, Battery, NetState, Network, Power, Volume};
 use gtk::glib;
 use adw::prelude::*;
+use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -528,6 +530,7 @@ impl QuickSettings {
     }
 
     fn show_volume(&self, v: Option<Volume>, move_slider: bool) {
+        sources::publish("volume", v.map_or(Value::Null, |v| json!({ "level": v.level, "muted": v.muted })));
         self.volume.set(v);
         let icon = system::volume_icon(v);
         self.vol_icon.set_icon_name(Some(icon));
@@ -612,6 +615,8 @@ impl QuickSettings {
 
     // ---- battery ----------------------------------------------------------------
     fn show_battery(&self, b: &Battery) {
+        let known = || json!({ "level": b.percent / 100.0, "charging": b.charging, "full": b.full });
+        sources::publish("battery", if b.present { known() } else { Value::Null });
         self.has_battery.set(b.present);
         self.bat_icon.set_visible(b.present && self.editor.layout.borrow().shows("bar-battery"));
         self.bat_box.set_visible(b.present);
@@ -639,6 +644,10 @@ impl QuickSettings {
     }
 
     fn show_net(self: &Rc<Self>, st: NetState) {
+        // not which network: that says where somebody is
+        let signal = st.wifi_active.as_ref().map(|(_, s)| *s as f64 / 100.0);
+        let kind = if st.wired { "wired" } else if signal.is_some() { "wifi" } else { "none" };
+        sources::publish("network", json!({ "kind": kind, "signal": signal }));
         self.net_icon.set_icon_name(Some(st.icon()));
         self.wifi_tile.set_visible(st.wifi_hw);
         self.wifi_tile.set_active(st.wifi_enabled);

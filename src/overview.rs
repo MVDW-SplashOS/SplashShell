@@ -22,7 +22,7 @@
 
 use crate::apps;
 use crate::layout;
-use crate::liveicon;
+use crate::{iconscript, liveicon, sources, widgets};
 use crate::motion::{ease_out_back, ease_out_cubic, Motion};
 use crate::wayfire;
 use adw::prelude::*;
@@ -885,6 +885,14 @@ impl Overview {
                     }
                 }),
             );
+        }
+        // what its live icon may know
+        let source = app.downcast_ref::<gio::DesktopAppInfo>().and_then(iconscript::find);
+        if let Some((source, script)) = source.and_then(|s| s.script().map(|script| (s, script))) {
+            for (what, label, allowed) in sources::private(&source.id, &script.needs) {
+                let id = source.id.clone();
+                add(what, &widgets::permission(label, allowed), Box::new(move || sources::set_allowed(&id, what, !allowed)));
+            }
         }
         if !running.is_empty() {
             let ids = running.to_vec();

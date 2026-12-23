@@ -82,6 +82,8 @@ pub struct View {
     pub output_id: Option<u64>,
     /// horizontal centre relative to the current workspace of its output (px)
     pub center_x: f64,
+    /// maximized or fullscreen
+    pub fills: bool,
 }
 
 pub fn list_views() -> Vec<View> {
@@ -98,6 +100,7 @@ pub fn list_views() -> Vec<View> {
                 output_id: v["output-id"].as_u64(),
                 center_x: v["geometry"]["x"].as_f64().unwrap_or(0.0)
                     + v["geometry"]["width"].as_f64().unwrap_or(0.0) / 2.0,
+                fills: (v["fullscreen"] == true || v["tiled-edges"] == 15) && v["minimized"] != true,
             })
         })
         .collect()

@@ -25,6 +25,7 @@ mod background;
 mod coverage;
 mod framed;
 mod greeter;
+mod iconscript;
 mod layout;
 mod liveicon;
 mod logind;
@@ -34,13 +35,17 @@ mod motion;
 mod notify;
 mod osd;
 mod overview;
+mod pictures;
 mod qslayout;
 mod quicksettings;
+mod renderer;
+mod sources;
 mod system;
 mod topbar;
 mod tray;
 mod wallpaper;
 mod wayfire;
+mod widgets;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -68,6 +73,7 @@ struct Shell {
     osd: Rc<osd::Osd>,
     notes: Rc<notify::Notifications>,
     backgrounds: Rc<background::Backgrounds>,
+    widgets: Rc<widgets::Widgets>,
     primary: RefCell<gdk::Monitor>,
     /// monitors whose resizing we follow
     watched: RefCell<Vec<glib::WeakRef<gdk::Monitor>>>,
@@ -86,6 +92,9 @@ impl Shell {
         let primary = self.primary();
         wayfire::set_output(primary.connector().as_deref());
         let g = primary.geometry();
+        if let Some(over) = self.backgrounds.over(&primary) {
+            self.widgets.attach(&over, g.width(), g.height());
+        }
         if self.overview.uses_plugin() {
             wayfire::overview::set_layout(g.width(), g.height());
         } else {
@@ -110,6 +119,13 @@ impl Shell {
         }
         // the output ids change with the outputs
         self.apply_layout();
+    }
+
+    /// Widgets stand still behind a window that fills the primary.
+    fn look_for_cover(&self) {
+        let (ours, width) = (wayfire::output(), self.primary().geometry().width() as f64);
+        let covered = wayfire::list_views().iter().any(|v| v.fills && (ours.is_none() || v.output_id == ours) && (0.0..width).contains(&v.center_x));
+        self.widgets.set_covered(covered);
     }
 
     /// Follow a resize (mode change) of the primary.
@@ -164,6 +180,7 @@ fn main() -> glib::ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("--greeter") => return greeter::run(),
         Some("--update-wallpaper") => return update_wallpaper(),
+        Some("--preview") => return preview(),
         _ => {}
     }
     let app = adw::Application::builder()
@@ -190,14 +207,15 @@ fn main() -> glib::ExitCode {
                     Some("--gesture-up") => shell.overview.gesture_up(),
                     Some("--gesture-down") => shell.overview.gesture_down(),
                     Some("--search") => shell.overview.open_search(),
-                    // the splash-displays plugin: another primary monitor
-                    Some("--displays-changed") => shell.monitors_changed(),
                     Some("--dash") => {
                         if let Some(n) = args.get(2).and_then(|n| n.parse().ok()) {
                             shell.overview.activate_dash(n);
                         }
                     }
+                    Some("--add-widget") => shell.widgets.choose(),
                     Some("--calendar") => shell.bar.toggle_calendar(),
+                    // the splash-displays plugin: another primary monitor
+                    Some("--displays-changed") => shell.monitors_changed(),
                     Some("--quick-settings") => shell.bar.toggle_quick_settings(),
                     // media keys (Wayfire [command] bindings)
                     Some("--volume-up") => shell.quick.volume_up(),
@@ -220,6 +238,18 @@ fn update_wallpaper() -> glib::ExitCode {
         Ok(()) => glib::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("splash-shell: wallpaper update failed: {e}");
+            glib::ExitCode::FAILURE
+        }
+    }
+}
+
+/// `--preview`: a frame of an app's icon or widget as a picture.
+fn preview() -> glib::ExitCode {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    match iconscript::render(&args) {
+        Ok(()) => glib::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("splash-shell: {e}");
             glib::ExitCode::FAILURE
         }
     }
@@ -279,6 +309,7 @@ fn start(app: &adw::Application) {
         osd,
         notes,
         backgrounds: backgrounds.clone(),
+        widgets: widgets::Widgets::new(app),
         primary: RefCell::new(primary),
         watched: RefCell::default(),
     });
@@ -319,10 +350,11 @@ fn start(app: &adw::Application) {
             if let Some(a) = anim.borrow_mut().take() {
                 a.skip();
             }
-            let (w, p) = (wall.clone(), progress.clone());
+            let (w, p, widgets) = (wall.clone(), progress.clone(), shell.widgets.clone());
             let target = adw::CallbackAnimationTarget::new(move |v| {
                 p.set(v);
                 w.set_overview(v);
+                widgets.set_opacity(1.0 - v.clamp(0.0, 1.0));
             });
             let a = adw::TimedAnimation::new(&wall, progress.get(), if open { 1.0 } else { 0.0 }, 280, target);
             a.set_easing(adw::Easing::EaseOutCubic);
@@ -344,6 +376,8 @@ fn start(app: &adw::Application) {
     }
     {
         let ov = overview.clone();
+        let weak = Rc::downgrade(&shell);
+        shell.look_for_cover();
         wayfire::watch(
             &[
                 "plugin-activation-state-changed",
@@ -356,8 +390,20 @@ fn start(app: &adw::Application) {
                 // so its idea of the current workspace went stale
                 "wset-workspace-changed",
                 "view-workspace-changed",
+                // for the widgets
+                "view-tiled",
+                "view-fullscreen",
+                "view-minimized",
             ],
-            move |event| ov.on_event(&event),
+            move |event| {
+                ov.on_event(&event);
+                let name = event["event"].as_str().unwrap_or_default();
+                if matches!(name, "view-mapped" | "view-unmapped" | "view-tiled" | "view-fullscreen" | "view-minimized" | "wset-workspace-changed" | "view-workspace-changed") {
+                    if let Some(shell) = weak.upgrade() {
+                        shell.look_for_cover();
+                    }
+                }
+            },
         );
     }
 

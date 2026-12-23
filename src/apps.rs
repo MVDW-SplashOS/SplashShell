@@ -176,6 +176,8 @@ mod tests {
         desktop(&apps, "org.example.Ghosts", "Name=Ghosts Prize");
         desktop(&apps, "org.example.Hidden", "Name=Ghostty Hidden\nNoDisplay=true");
         desktop(&apps, "com.splashos.Settings", "Name=Settings\nNoDisplay=true");
+        // GLib finds the types of files there, once: other tests read pictures
+        gio::content_type_guess(Some("a.png"), &[]);
         std::env::set_var("XDG_DATA_DIRS", &root);
         std::env::set_var("XDG_DATA_HOME", root.join("home"));
 
