@@ -56,6 +56,11 @@ like GNOME. The same binary is also the login screen
   drop one beside an open folder to take it out, press the folder's name to
   change it, hold an app at the side of the screen to turn the page. Kept in
   `~/.config/splash-shell/folders.json`.
+- **Effects** (`src/effects.rs`) - Reduced Animations (`enable-animations` of
+  `org.gnome.desktop.interface`) and Reduced Graphics (`reduced-graphics` of
+  SplashAdwaita's `com.splashos.desktop`), both in Settings › Appearance, for
+  Wayfire: its animations stop, its blur plugin is unloaded. Off, it gets the
+  options of `wayfire.ini` back.
 - **Desktop icons** (`src/desktopicons.rs`) - This PC, Home, Documents and
   the other folders, drives and the trash, off until switched on in
   Settings › Desktop. `data/settings/com.splashos.Shell.json` declares the

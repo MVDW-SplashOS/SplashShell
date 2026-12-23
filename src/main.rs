@@ -25,6 +25,7 @@ mod background;
 #[cfg(feature = "coverage")]
 mod coverage;
 mod desktopicons;
+mod effects;
 mod folders;
 mod framed;
 mod greeter;
@@ -279,6 +280,8 @@ fn start(app: &adw::Application) {
     };
     // before anything asks Wayfire about workspaces
     wayfire::set_output(primary.connector().as_deref());
+
+    effects::follow();
 
     let intro = std::env::var("SPLASH_SHELL_INTRO").is_ok_and(|v| v == "1");
     // apps started from the shell must not inherit it
