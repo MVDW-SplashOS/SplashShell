@@ -301,6 +301,87 @@ async fn windows(shots: &[Shot]) -> Vec<(Win, gdk::Texture)> {
     .unwrap_or_default()
 }
 
+// ---- icons -----------------------------------------------------------------------
+
+/// Icons the theme has not, or only small: those look coarse at this size.
+#[derive(Clone, Copy)]
+enum Glyph {
+    Area,
+    Screen,
+    Window,
+    Pointer,
+}
+
+fn glyph(what: Glyph) -> gtk::Widget {
+    let size = if matches!(what, Glyph::Pointer) { 16 } else { 32 };
+    let d = gtk::DrawingArea::builder().content_width(size).content_height(size).halign(gtk::Align::Center).valign(gtk::Align::Center).build();
+    d.set_draw_func(move |d, cr, _, _| {
+        let c = d.color();
+        cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+        cr.set_line_width(2.0);
+        // cairo keeps what went wrong to itself
+        let _ = draw_glyph(cr, what);
+    });
+    d.upcast()
+}
+
+fn draw_glyph(cr: &gtk::cairo::Context, what: Glyph) -> Result<(), gtk::cairo::Error> {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let rounded = |x: f64, y: f64, w: f64, h: f64, r: f64| {
+        cr.new_sub_path();
+        cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+        cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+        cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+        cr.arc(x + r, y + r, r, PI, PI + FRAC_PI_2);
+        cr.close_path();
+    };
+    match what {
+        // a frame with something to hold at its corners
+        Glyph::Area => {
+            for (x, y) in [(4.0, 5.0), (28.0, 5.0), (4.0, 27.0), (28.0, 27.0)] {
+                cr.new_sub_path();
+                cr.arc(x, y, 2.5, 0.0, TAU);
+            }
+            cr.stroke()?;
+            cr.set_dash(&[4.0, 2.0], 0.0);
+            for (a, b) in [((8.0, 5.0), (24.0, 5.0)), ((8.0, 27.0), (24.0, 27.0)), ((4.0, 8.0), (4.0, 24.0)), ((28.0, 8.0), (28.0, 24.0))] {
+                cr.move_to(a.0, a.1);
+                cr.line_to(b.0, b.1);
+                cr.stroke()?;
+            }
+        }
+        Glyph::Screen => {
+            rounded(2.0, 4.0, 28.0, 20.0, 4.0);
+            cr.stroke()?;
+            cr.set_line_cap(gtk::cairo::LineCap::Round);
+            cr.move_to(11.0, 28.0);
+            cr.line_to(21.0, 28.0);
+            cr.stroke()?;
+        }
+        // one before the other
+        Glyph::Window => {
+            cr.save()?;
+            cr.rectangle(0.0, 0.0, 32.0, 32.0);
+            rounded(9.0, 11.0, 22.0, 17.0, 3.0);
+            cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
+            cr.clip();
+            rounded(2.0, 4.0, 21.0, 17.0, 3.0);
+            cr.stroke()?;
+            cr.restore()?;
+            rounded(9.0, 11.0, 21.0, 17.0, 3.0);
+            cr.stroke()?;
+        }
+        Glyph::Pointer => {
+            for (i, (x, y)) in [(3.5, 1.5), (3.5, 13.2), (6.4, 10.5), (8.3, 14.8), (10.4, 13.9), (8.5, 9.7), (12.5, 9.5)].into_iter().enumerate() {
+                if i == 0 { cr.move_to(x, y) } else { cr.line_to(x, y) }
+            }
+            cr.close_path();
+            cr.fill()?;
+        }
+    }
+    Ok(())
+}
+
 // ---- what is laid over a monitor -------------------------------------------------
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -335,6 +416,10 @@ mod imp {
         pub(super) window: Cell<Option<u64>>,
         pub(super) hover: Cell<Option<u64>>,
         pub(super) held: Cell<Option<(Hold, Area)>>,
+        /// glass that lies over this, and how round it is
+        pub(super) glass: RefCell<Vec<(glib::WeakRef<gtk::Widget>, f32)>>,
+        /// the panel, making way
+        pub(super) moving: RefCell<Option<adw::TimedAnimation>>,
         /// told when something here is chosen
         pub(super) touched: RefCell<Option<Box<dyn Fn()>>>,
     }
@@ -360,6 +445,7 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             self.obj().draw(snapshot);
+            self.obj().draw_glass(snapshot);
         }
     }
 }
@@ -367,6 +453,9 @@ mod imp {
 glib::wrapper! {
     pub struct Stage(ObjectSubclass<imp::Stage>) @extends gtk::Widget;
 }
+
+/// How far out of focus things are behind glass: as Wayfire does it.
+const BLUR: f32 = 48.0;
 
 const DIM: gdk::RGBA = gdk::RGBA::new(0.0, 0.0, 0.0, 0.5);
 
@@ -423,6 +512,44 @@ impl Stage {
 
     fn thumb_at(&self, x: f64, y: f64) -> Option<u64> {
         self.imp().thumbs.borrow().iter().find(|t| t.at.has(x, y)).map(|t| t.id)
+    }
+
+    /// What is behind the panel, out of focus: it is in the same window, so
+    /// the compositor cannot do it. The glass itself is style.css.
+    fn draw_glass(&self, snapshot: &gtk::Snapshot) {
+        for (w, round) in self.imp().glass.borrow().iter().filter_map(|(w, r)| Some((w.upgrade()?, *r))) {
+            let Some(r) = w.compute_bounds(self).filter(|r| r.width() > 0.0) else { continue };
+            // it fades in with the panel
+            let seen = w.parent().map_or(1.0, |p| p.opacity());
+            snapshot.push_opacity(seen);
+            snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(r, round.min(r.height() / 2.0)));
+            snapshot.push_blur(BLUR as f64);
+            // no more of it than can be seen; its edge stays out of sight
+            snapshot.push_clip(&r.inset_r(-2.0 * BLUR, -2.0 * BLUR));
+            self.draw(snapshot);
+            snapshot.pop();
+            snapshot.pop();
+            snapshot.pop();
+            snapshot.pop();
+        }
+    }
+
+    /// The panel makes way for an area that is being drawn.
+    fn aside(&self, away: bool) {
+        let Some(around) = self.imp().glass.borrow().first().and_then(|g| g.0.upgrade()?.parent()) else { return };
+        let (panel, me) = (around.clone(), self.downgrade());
+        let target = adw::CallbackAnimationTarget::new(move |v| {
+            panel.set_opacity(v);
+            if let Some(s) = me.upgrade() {
+                s.queue_draw();
+            }
+        });
+        let a = adw::TimedAnimation::new(&around, around.opacity(), if away { 0.4 } else { 1.0 }, 200, target);
+        a.set_easing(adw::Easing::EaseOutQuad);
+        if let Some(old) = self.imp().moving.replace(Some(a.clone())) {
+            old.pause();
+        }
+        a.play();
     }
 
     fn draw(&self, snapshot: &gtk::Snapshot) {
@@ -573,6 +700,7 @@ impl Stage {
                 let a = i.area.get().unwrap_or_default();
                 let hold = i.area.get().map_or(Hold::New, |a| a.hold(x, y));
                 i.held.set(Some((hold, a)));
+                self.aside(true);
             }
             Mode::Screen => {
                 self.touched();
@@ -605,6 +733,7 @@ impl Stage {
     fn let_go(&self) {
         let i = self.imp();
         let Some((_, before)) = i.held.take() else { return };
+        self.aside(false);
         if let Some(a) = i.area.get().filter(|a| a.w < LEAST || a.h < LEAST) {
             // squeezed to nothing
             i.area.set(Some(if before.w >= LEAST { before } else { Area { w: a.w.max(LEAST), h: a.h.max(LEAST), ..a } }));
@@ -772,39 +901,37 @@ impl Screenshots {
         let Some((window, stage)) = layers.first() else { return };
 
         // ---- the panel, GNOME's
-        let icon = |name: &str| gtk::Image::builder().icon_name(name).pixel_size(32).build().upcast::<gtk::Widget>();
-        // the icon theme has none for an area: a dashed one
-        let dashed = gtk::Box::builder().css_classes(["capture-dashed"]).halign(gtk::Align::Center).valign(gtk::Align::Center).build();
         let kind = |icon: gtk::Widget, text: &str, tip: &str| {
-            let b = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
             b.append(&icon);
             b.append(&gtk::Label::new(Some(text)));
             gtk::ToggleButton::builder().child(&b).tooltip_text(tip).css_classes(["flat", "capture-kind"]).build()
         };
         let modes = vec![
-            (Mode::Area, kind(dashed.upcast(), "Selection", "Area (S)")),
-            (Mode::Screen, kind(icon("video-display-symbolic"), "Screen", "Screen (C)")),
-            (Mode::Window, kind(icon("focus-windows-symbolic"), "Window", "Window (W)")),
+            (Mode::Area, kind(glyph(Glyph::Area), "Selection", "Area (S)")),
+            (Mode::Screen, kind(glyph(Glyph::Screen), "Screen", "Screen (C)")),
+            (Mode::Window, kind(glyph(Glyph::Window), "Window", "Window (W)")),
         ];
-        let kinds = gtk::Box::builder().spacing(12).homogeneous(true).halign(gtk::Align::Center).build();
+        let kinds = gtk::Box::builder().spacing(12).homogeneous(true).build();
         for (i, (_, b)) in modes.iter().enumerate() {
             if i > 0 {
                 b.set_group(Some(&modes[0].1));
             }
             kinds.append(b);
         }
-        let round = |icon: &str, tip: &str| gtk::ToggleButton::builder().icon_name(icon).tooltip_text(tip).css_classes(["circular", "flat"]).valign(gtk::Align::Center).build();
+        let round = |icon: &str, tip: &str| gtk::ToggleButton::builder().icon_name(icon).tooltip_text(tip).css_classes(["flat", "capture-option"]).valign(gtk::Align::Center).build();
         let photo = round("camera-photo-symbolic", "Screenshot (V)");
         let video = round("camera-video-symbolic", "Screen Recording (V)");
         video.set_group(Some(&photo));
-        let which = gtk::Box::builder().spacing(4).halign(gtk::Align::Start).valign(gtk::Align::Center).css_classes(["capture-switch"]).build();
+        let which = gtk::Box::builder().spacing(3).halign(gtk::Align::Start).valign(gtk::Align::Center).css_classes(["capture-switch"]).build();
         which.append(&photo);
         which.append(&video);
         let take = gtk::Button::builder().css_classes(["capture-take"]).child(&gtk::Box::builder().css_classes(["core"]).build()).valign(gtk::Align::Center).halign(gtk::Align::Center).build();
-        let pointer = round("input-mouse-symbolic", "Show Pointer (P)");
+        let pointer = round("", "Show Pointer (P)");
+        pointer.set_child(Some(&glyph(Glyph::Pointer)));
         let computer = round("audio-volume-high-symbolic", "Record Computer Sound (A)");
         let microphone = round("audio-input-microphone-symbolic", "Record Microphone (M)");
-        let with = gtk::Box::builder().spacing(4).halign(gtk::Align::End).build();
+        let with = gtk::Box::builder().spacing(4).halign(gtk::Align::End).valign(gtk::Align::Center).build();
         for b in [&computer, &microphone, &pointer] {
             with.append(b);
         }
@@ -812,12 +939,14 @@ impl Screenshots {
         below.set_start_widget(Some(&which));
         below.set_center_widget(Some(&take));
         below.set_end_widget(Some(&with));
-        let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).css_classes(["capture-panel"]).build();
+        let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).css_classes(["frosted-glass", "capture-panel"]).build();
         panel.append(&kinds);
         panel.append(&below);
-        let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close (Esc)").css_classes(["circular", "capture-close"]).halign(gtk::Align::End).valign(gtk::Align::Start).build();
+        let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close (Esc)").css_classes(["circular", "frosted-glass", "capture-close"]).halign(gtk::Align::End).valign(gtk::Align::Start).build();
         let around = gtk::Overlay::builder().child(&panel).halign(gtk::Align::Center).valign(gtk::Align::End).margin_bottom(48).build();
         around.add_overlay(&close);
+        let glass = |w: &gtk::Widget, round: f32| (w.downgrade(), round);
+        stage.imp().glass.replace(vec![glass(panel.upcast_ref(), 32.0), glass(close.upcast_ref(), 99.0)]);
 
         let s = Rc::new(Session { shots, layers: layers.clone(), modes, film: video, photo, pointer, computer, microphone, take: take.clone(), thumbs: Cell::new(false) });
 
@@ -911,11 +1040,12 @@ impl Screenshots {
             window.present();
         }
         // the panel comes up from below
-        let panel = around.clone();
+        let (panel, behind) = (around.clone(), stage.clone());
         around.set_opacity(0.0);
         let target = adw::CallbackAnimationTarget::new(move |v| {
             panel.set_opacity(v);
             panel.set_margin_bottom(24 + (24.0 * v) as i32);
+            behind.queue_draw();
         });
         let a = adw::TimedAnimation::new(&around, 0.0, 1.0, 200, target);
         a.set_easing(adw::Easing::EaseOutCubic);
@@ -940,6 +1070,10 @@ impl Screenshots {
         self.sound.set(s.sound());
         s.computer.set_visible(film);
         s.microphone.set_visible(film);
+        // seen without a second look: who listens
+        let Sound { computer, microphone } = s.sound();
+        s.computer.set_icon_name(if computer { "audio-volume-high-symbolic" } else { "audio-volume-muted-symbolic" });
+        s.microphone.set_icon_name(if microphone { "audio-input-microphone-symbolic" } else { "microphone-disabled-symbolic" });
         if film {
             s.take.add_css_class("film");
         } else {
