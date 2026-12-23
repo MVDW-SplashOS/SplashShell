@@ -1,10 +1,9 @@
 //! What is drawn on a screenshot before it is taken: a pen, a highlighter,
-//! arrows, boxes, and blocks over what nobody should see. The same drawing
+//! arrows, boxes, and black bars over what nobody should see. The same drawing
 //! goes over the still screen (screenshot.rs) and into the picture.
 //!
-//! A block looks like pixels made large, but it is not: those, and a blur,
-//! can be undone for text. It has the one average colour of what it covers,
-//! lighter and darker by chance.
+//! A bar is black and nothing else. Large pixels and a blur can be undone for
+//! text, and even one average colour tells how dark it was.
 
 use gtk::cairo::{self, Context, LineCap, LineJoin};
 use gtk::gdk;
@@ -31,8 +30,6 @@ pub const COLORS: [(&str, Color); 5] = [
     ("White", (1.0, 1.0, 1.0)),
 ];
 
-/// One of the squares of a block.
-const SQUARE: f64 = 12.0;
 /// Shorter than this was a click.
 const LEAST: f64 = 4.0;
 
@@ -143,31 +140,14 @@ impl Mark {
             Tool::Censor => {
                 // no soft edge: something would be left there
                 cr.set_antialias(cairo::Antialias::None);
+                cr.set_source_rgb(0.0, 0.0, 0.0);
                 let (x, y, w, h) = self.covers();
                 cr.rectangle(x, y, w, h);
-                cr.clip();
-                cr.paint()?;
-                let square = SQUARE * self.size;
-                for j in 0..(h / square).ceil() as u32 {
-                    for i in 0..(w / square).ceil() as u32 {
-                        let light = 0.80 + 0.40 * chance(i, j);
-                        cr.set_source_rgb((r * light).min(1.0), (g * light).min(1.0), (b * light).min(1.0));
-                        cr.rectangle(x + i as f64 * square, y + j as f64 * square, square, square);
-                        cr.fill()?;
-                    }
-                }
+                cr.fill()?;
             }
         }
         cr.restore()
     }
-}
-
-/// 0 to 1, by where it is and nothing else.
-fn chance(i: u32, j: u32) -> f64 {
-    let mut n = i.wrapping_mul(0x9E37_79B1) ^ j.wrapping_mul(0x85EB_CA77);
-    n = (n ^ (n >> 15)).wrapping_mul(0x2C1B_3C6D);
-    n = (n ^ (n >> 12)).wrapping_mul(0x297A_2D39);
-    f64::from((n ^ (n >> 15)) & 0xFFFF) / 65535.0
 }
 
 pub fn rounded(cr: &Context, (x, y, w, h): (f64, f64, f64, f64), r: f64) {
@@ -180,45 +160,18 @@ pub fn rounded(cr: &Context, (x, y, w, h): (f64, f64, f64, f64), r: f64) {
 }
 
 /// The pixels of a picture: blue, green, red, alpha.
-pub struct Pixels {
-    width: usize,
-    height: usize,
-    data: Vec<u8>,
-}
-
-impl Pixels {
-    pub fn of(t: &gdk::Texture) -> Pixels {
-        let (width, height) = (t.width() as usize, t.height() as usize);
-        let mut data = vec![0; width * height * 4];
-        t.download(&mut data, width * 4);
-        Pixels { width, height, data }
-    }
-
-    /// The average of a part, `scale` pixels to one of the part's.
-    pub fn average(&self, (x, y, w, h): (f64, f64, f64, f64), scale: f64) -> Color {
-        let range = |from: f64, long: f64, most: usize| {
-            let a = ((from * scale).max(0.0) as usize).min(most - 1);
-            let b = (((from + long) * scale).max(0.0) as usize).clamp(a + 1, most);
-            (a..b).step_by(((b - a) / 64).max(1))
-        };
-        let (mut sum, mut n) = ([0u64; 3], 0u64);
-        for y in range(y, h, self.height) {
-            for x in range(x, w, self.width) {
-                let p = &self.data[(y * self.width + x) * 4..];
-                (0..3).for_each(|c| sum[c] += u64::from(p[c]));
-                n += 1;
-            }
-        }
-        let part = |c: usize| sum[c] as f64 / (n.max(1) * 255) as f64;
-        (part(2), part(1), part(0))
-    }
+fn bytes(t: &gdk::Texture) -> Vec<u8> {
+    let line = t.width() as usize * 4;
+    let mut data = vec![0; line * t.height() as usize];
+    t.download(&mut data, line);
+    data
 }
 
 /// The picture with the marks in it, `scale` pixels to one of theirs.
 pub fn apply(picture: &gdk::Texture, marks: &[Mark], scale: f64) -> Option<gdk::Texture> {
-    let Pixels { width, height, data } = Pixels::of(picture);
-    let stride = width as i32 * 4;
-    let mut all = cairo::ImageSurface::create_for_data(data, cairo::Format::ARgb32, width as i32, height as i32, stride).ok()?;
+    let (width, height) = (picture.width(), picture.height());
+    let stride = width * 4;
+    let mut all = cairo::ImageSurface::create_for_data(bytes(picture), cairo::Format::ARgb32, width, height, stride).ok()?;
     {
         let cr = Context::new(&all).ok()?;
         cr.scale(scale, scale);
@@ -235,7 +188,7 @@ pub fn apply(picture: &gdk::Texture, marks: &[Mark], scale: f64) -> Option<gdk::
     all.flush();
     let data = all.data().ok()?;
     let bytes = gtk::glib::Bytes::from(&*data);
-    Some(gdk::MemoryTexture::new(width as i32, height as i32, gdk::MemoryFormat::B8g8r8a8Premultiplied, &bytes, stride as usize).upcast())
+    Some(gdk::MemoryTexture::new(width, height, gdk::MemoryFormat::B8g8r8a8Premultiplied, &bytes, stride as usize).upcast())
 }
 
 /// The icon of a tool, 16 large.
@@ -244,11 +197,15 @@ pub fn icon(cr: &Context, tool: Tool) -> Result<(), cairo::Error> {
     cr.set_line_cap(LineCap::Round);
     cr.set_line_join(LineJoin::Round);
     match tool {
-        // some squares of it
+        // a bar between lines of text
         Tool::Censor => {
-            for (i, j) in [(0, 0), (2, 0), (1, 1), (3, 1), (0, 2), (2, 2), (1, 3), (3, 3)] {
-                cr.rectangle(1.0 + 3.5 * i as f64, 1.0 + 3.5 * j as f64, 3.5, 3.5);
+            cr.set_line_width(1.5);
+            for y in [2.0, 14.0] {
+                cr.move_to(2.0, y);
+                cr.line_to(14.0, y);
             }
+            cr.stroke()?;
+            rounded(cr, (0.5, 5.0, 15.0, 6.0), 1.0);
             cr.fill()
         }
         Tool::Pen => {
@@ -307,36 +264,22 @@ mod tests {
         m
     }
 
-    /// Two texts of the same darkness give the same block, to the last pixel.
+    /// Black to the last pixel, whatever colour is chosen, and nothing beside it.
     #[test]
-    fn nothing_is_left_under_a_block() {
-        let secret = |n: usize| picture(120, 80, move |x, y| if (x / 2 + y / 3 + n) % 2 == 0 { [0, 0, 0, 255] } else { [255, 255, 255, 255] });
-        let hide = |t: &gdk::Texture| {
-            let mut m = mark(Tool::Censor, (0.0, 0.0, 0.0), (10.3, 9.6), (69.5, 49.2));
-            m.color = (0.5, 0.5, 0.5);
-            Pixels::of(&apply(t, &[m], 1.5).unwrap())
-        };
-        let (a, b) = (hide(&secret(0)), hide(&secret(1)));
-        let covered = |x: usize, y: usize| x >= 15 && y >= 14 && x < 105 && y < 75;
+    fn nothing_is_left_under_a_bar() {
+        let text = picture(120, 80, |x, y| if (x / 2 + y / 3) % 2 == 0 { [40, 60, 80, 255] } else { [255, 255, 255, 255] });
+        let bar = mark(Tool::Censor, COLORS[0].1, (10.3, 9.6), (69.5, 49.2));
+        let (was, is) = (bytes(&text), bytes(&apply(&text, &[bar], 1.5).unwrap()));
         for y in 0..80 {
             for x in 0..120 {
                 let i = (y * 120 + x) * 4;
-                if covered(x, y) {
-                    assert_eq!(a.data[i..i + 4], b.data[i..i + 4], "{x},{y}");
+                if (15..105).contains(&x) && (14..75).contains(&y) {
+                    assert_eq!(is[i..i + 4], [0, 0, 0, 255], "{x},{y}");
                 } else if !(13..=106).contains(&x) || !(12..=76).contains(&y) {
-                    assert_ne!(a.data[i], b.data[i], "{x},{y}");
+                    assert_eq!(is[i..i + 4], was[i..i + 4], "{x},{y}");
                 }
             }
         }
-    }
-
-    #[test]
-    fn averages() {
-        let half = Pixels::of(&picture(10, 4, |x, _| if x < 5 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }));
-        assert_eq!(half.average((0.0, 0.0, 5.0, 4.0), 1.0), (0.0, 0.0, 1.0));
-        assert_eq!(half.average((0.0, 0.0, 5.0, 2.0), 2.0), (0.5, 0.0, 0.5));
-        // beside the picture
-        assert_eq!(half.average((50.0, -9.0, 5.0, 2.0), 1.0), (1.0, 0.0, 0.0));
     }
 
     #[test]
@@ -344,8 +287,8 @@ mod tests {
         let red = COLORS[0].1;
         let white = picture(100, 100, |_, _| [255, 255, 255, 255]);
         for tool in [Tool::Pen, Tool::Highlighter, Tool::Arrow, Tool::Box] {
-            let p = Pixels::of(&apply(&white, &[mark(tool, red, (10.0, 10.0), (40.0, 40.0))], 2.0).unwrap());
-            let at = |x: usize, y: usize| p.data[(y * 100 + x) * 4 + 1];
+            let p = bytes(&apply(&white, &[mark(tool, red, (10.0, 10.0), (40.0, 40.0))], 2.0).unwrap());
+            let at = |x: usize, y: usize| p[(y * 100 + x) * 4 + 1];
             // green is taken away where it is red
             let on = if tool == Tool::Box { at(50, 20) } else { at(50, 50) };
             assert!(on < 180, "{tool:?} {on}");
@@ -353,8 +296,8 @@ mod tests {
         }
         // not beside a window
         let nothing = picture(20, 20, |_, _| [0; 4]);
-        let p = Pixels::of(&apply(&nothing, &[mark(Tool::Box, red, (2.0, 2.0), (18.0, 18.0))], 1.0).unwrap());
-        assert!(p.data.iter().all(|b| *b == 0));
+        let p = bytes(&apply(&nothing, &[mark(Tool::Box, red, (2.0, 2.0), (18.0, 18.0))], 1.0).unwrap());
+        assert!(p.iter().all(|b| *b == 0));
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! clipboard, films to Videos/Screencasts (src/recorder.rs).
 
 use crate::capture::{self, Camera, Frame, Region};
-use crate::markup::{self, Mark, Pixels, Tool};
+use crate::markup::{self, Mark, Tool};
 use crate::recorder::{Film, Recorder, What};
 use crate::soundtrack::Sound;
 use crate::wayfire;
@@ -444,8 +444,6 @@ mod imp {
         pub(super) drawing: Cell<bool>,
         /// a film has none
         pub(super) no_marks: Cell<bool>,
-        /// what a block takes its colour from
-        pub(super) pixels: RefCell<Option<(Option<u64>, Rc<Pixels>)>>,
         /// all of what lies over this and fades
         pub(super) over: glib::WeakRef<gtk::Widget>,
         /// glass that lies over this, and how round it is
@@ -738,33 +736,14 @@ impl Stage {
 
     fn pull_mark(&self, to: (f64, f64)) {
         let i = self.imp();
-        let Some((on, tool)) = i.marks.borrow().last().map(|m| (m.on, m.mark.tool)) else { return };
+        let Some(on) = i.marks.borrow().last().map(|m| m.on) else { return };
         let Some((left, top, scale)) = self.ground(on) else { return };
-        let pixels = (tool == Tool::Censor).then(|| self.pixels(on)).flatten();
         let mut marks = i.marks.borrow_mut();
         let m = marks.last_mut().expect("just seen");
         m.mark.pull(((to.0 - left) / scale, (to.1 - top) / scale));
-        if let Some(p) = pixels {
-            let each = if on.is_some() { 1.0 } else { p.0 };
-            m.mark.color = p.1.average(m.mark.covers(), each);
-        }
         m.node.replace(None);
         drop(marks);
         self.queue_draw();
-    }
-
-    /// Of the window or the screen, and how many there are to one on it.
-    fn pixels(&self, on: Option<u64>) -> Option<(f64, Rc<Pixels>)> {
-        let i = self.imp();
-        let t = match on {
-            None => i.plain.borrow().clone(),
-            on => i.thumbs.borrow().iter().find(|t| Some(t.id) == on).map(|t| t.texture.clone()),
-        }?;
-        let mut kept = i.pixels.borrow_mut();
-        if kept.as_ref().is_none_or(|k| k.0 != on) {
-            *kept = Some((on, Rc::new(Pixels::of(&t))));
-        }
-        kept.as_ref().map(|k| (t.width() as f64 / self.size().0, k.1.clone()))
     }
 
     /// What goes into the picture of this window, or of the screen.
@@ -1149,7 +1128,7 @@ impl Screenshots {
         };
         let bar = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).visible(false).css_classes(["frosted-glass", "capture-bar"]).build();
         let names = [
-            (Tool::Censor, "Censor (1)"),
+            (Tool::Censor, "Black bar (1)"),
             (Tool::Pen, "Pen (2)"),
             (Tool::Highlighter, "Highlighter (3)"),
             (Tool::Arrow, "Arrow (4)"),
