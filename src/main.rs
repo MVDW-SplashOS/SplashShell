@@ -34,6 +34,7 @@ mod greeter;
 #[cfg(test)]
 mod hands;
 mod iconscript;
+mod input;
 mod layout;
 mod liveicon;
 mod logind;
@@ -299,6 +300,7 @@ fn start(app: &adw::Application) {
     wayfire::set_output(primary.connector().as_deref());
 
     effects::follow();
+    input::follow();
 
     let intro = std::env::var("SPLASH_SHELL_INTRO").is_ok_and(|v| v == "1");
     // apps started from the shell must not inherit it

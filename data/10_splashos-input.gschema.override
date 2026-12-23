@@ -1,0 +1,10 @@
+# What the keyboard and touchpad do in SplashOS until somebody changes it: the
+# values of wayfire.ini and Wayfire itself, so that Settings shows them.
+[org.gnome.desktop.peripherals.keyboard]
+delay=400
+repeat-interval=25
+
+[org.gnome.desktop.peripherals.touchpad]
+natural-scroll=false
+disable-while-typing=false
+click-method='default'

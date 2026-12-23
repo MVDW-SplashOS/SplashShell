@@ -45,24 +45,33 @@ fn options(own: &Map<String, Value>, still: bool, plain: bool) -> Map<String, Va
 }
 
 /// This Wayfire, and not one before it: its socket.
-fn session() -> Option<String> {
+pub fn session() -> Option<String> {
     let m = std::fs::metadata(std::env::var("WAYFIRE_SOCKET").ok()?).ok()?;
     Some(format!("{}-{}.{}", m.ino(), m.ctime(), m.ctime_nsec()))
 }
 
 /// The options as wayfire.ini set them. They are asked once and kept for as
 /// long as Wayfire runs: a shell that starts again would read its own.
-fn own_options(file: &Path, session: &str, ask: impl Fn(&str) -> Option<Value>) -> Map<String, Value> {
+pub fn own_options<'a>(file: &Path, session: &str, keys: impl IntoIterator<Item = &'a str>, ask: impl Fn(&str) -> Option<Value>) -> Map<String, Value> {
     let kept = std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
     if let Some(Value::Object(own)) = kept.filter(|k| k["session"] == session).map(|mut k| k["options"].take()) {
         return own;
     }
-    let keys = STILL.iter().map(|(key, _)| *key).chain([PLUGINS]);
-    let own: Map<String, Value> = keys.filter_map(|key| Some((key.to_string(), ask(key)?))).collect();
+    let own: Map<String, Value> = keys.into_iter().filter_map(|key| Some((key.to_string(), ask(key)?))).collect();
     if let Err(e) = std::fs::write(file, json!({ "session": session, "options": own }).to_string()) {
         eprintln!("splash-shell: cannot write {}: {e}", file.display());
     }
     own
+}
+
+/// An option of the running Wayfire.
+pub fn ask(key: &str) -> Option<Value> {
+    let mut answer = wayfire::call("wayfire/get-config-option", json!({ "option": key }))?;
+    Some(answer["value"].take()).filter(Value::is_string)
+}
+
+fn keys() -> impl Iterator<Item = &'static str> {
+    STILL.iter().map(|(key, _)| *key).chain([PLUGINS])
 }
 
 fn kept_path() -> PathBuf {
@@ -78,10 +87,7 @@ fn graphics() -> Option<gio::Settings> {
 /// Applies both now, and when they change.
 pub fn follow() {
     let (Some(session), Some(gtk)) = (session(), gtk::Settings::default()) else { return };
-    let own = own_options(&kept_path(), &session, |key| {
-        let mut answer = wayfire::call("wayfire/get-config-option", json!({ "option": key }))?;
-        Some(answer["value"].take()).filter(Value::is_string)
-    });
+    let own = own_options(&kept_path(), &session, keys(), ask);
     let graphics = graphics();
     // empty: a shell that starts again always tells Wayfire once
     let last = std::cell::RefCell::new(Map::new());
@@ -125,14 +131,14 @@ mod tests {
         let file = std::env::temp_dir().join(format!("splash-effects-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&file);
         let ask = |key: &str| (key == PLUGINS).then(|| json!("animate blur"));
-        let first = own_options(&file, "1", ask);
+        let first = own_options(&file, "1", keys(), ask);
         assert_eq!(Value::Object(first.clone()), json!({ PLUGINS: "animate blur" }));
         // the shell again: not what it set itself
-        assert_eq!(own_options(&file, "1", |_| Some(json!("animate"))), first);
+        assert_eq!(own_options(&file, "1", keys(), |_| Some(json!("animate"))), first);
         // another Wayfire
-        assert_eq!(own_options(&file, "2", |_| Some(json!("x")))[PLUGINS], "x");
+        assert_eq!(own_options(&file, "2", keys(), |_| Some(json!("x")))[PLUGINS], "x");
         std::fs::write(&file, "oops").unwrap();
-        assert_eq!(own_options(&file, "2", ask), first);
+        assert_eq!(own_options(&file, "2", keys(), ask), first);
         std::fs::remove_file(file).unwrap();
     }
 }

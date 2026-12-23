@@ -28,3 +28,18 @@ if [ "$splashos_virgl" = 0 ] && [ "$splashos_llvmpipe" = 0 ] &&
     export GSK_RENDERER=cairo
 fi
 unset splashos_virgl splashos_llvmpipe d lib
+
+# The keyboard layout of the login screen (Settings > Keyboard; written by
+# systemd-localed). cage takes it from the environment.
+splashos_xkb() {
+    sed -n "s/^[[:space:]]*Option[[:space:]]*\"$1\"[[:space:]]*\"\([A-Za-z0-9_:,()+-]*\)\".*/\1/p" \
+        "${SPLASHOS_XKB_CONF:-/etc/X11/xorg.conf.d/00-keyboard.conf}" 2>/dev/null | head -n1
+}
+splashos_layout="$(splashos_xkb XkbLayout)"
+if [ -n "$splashos_layout" ]; then
+    export XKB_DEFAULT_LAYOUT="$splashos_layout"
+    export XKB_DEFAULT_VARIANT="$(splashos_xkb XkbVariant)"
+    export XKB_DEFAULT_OPTIONS="$(splashos_xkb XkbOptions)"
+fi
+unset splashos_layout
+unset -f splashos_xkb

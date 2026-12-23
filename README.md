@@ -163,7 +163,8 @@ scale also closes the overview.
 |------|--------------|------|
 | `data/splash-session` | `/usr/bin/splash-session` | session launcher (environment, Flatpak data dirs, `wayfire -c ...`) |
 | `data/wayfire.ini` | `/usr/share/splashos/wayfire.ini` | default Wayfire config; `~/.config/wayfire.ini` wins |
-| `data/render-env` | `/usr/share/splashos/render-env` | GTK renderer choice (cairo only when Mesa would fall back to softpipe), sourced by the session and the greeter |
+| `data/10_splashos-input.gschema.override` | `/usr/share/glib-2.0/schemas/` | defaults of the keyboard and touchpad settings, the same as `wayfire.ini` (`src/input.rs` hands the user's to Wayfire) |
+| `data/render-env` | `/usr/share/splashos/render-env` | GTK renderer choice (cairo only when Mesa would fall back to softpipe), sourced by the session and the greeter; also the keyboard layout of the login screen |
 | `data/splashos.desktop` | `/usr/share/wayland-sessions/` | session entry |
 
 The login screen (`splash-shell --greeter`) starts `/usr/bin/splash-session` through greetd. Wayfire
