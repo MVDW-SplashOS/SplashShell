@@ -11,6 +11,7 @@ use crate::motion::Motion;
 use crate::notify::Notifications;
 use crate::osd::Osd;
 use crate::quicksettings::QuickSettings;
+use std::cell::Cell;
 use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -179,7 +180,41 @@ pub fn new(app: &adw::Application, monitor: &gdk::Monitor, osd: Rc<Osd>, notes: 
 
     let topbar = TopBar { window, activities, motion, quick, clock_button, indicator, bar };
     topbar.set_workspaces(0, 1);
+    for button in [&topbar.clock_button, &topbar.quick.button] {
+        if let Some(popover) = button.popover() {
+            close_on_escape_release(&popover);
+        }
+    }
     topbar
+}
+
+/// Escape closes `popover` when it is let go, not when it is pressed. GTK
+/// closes on the press; the release then goes to a surface that is gone, GTK
+/// takes the key for held and "repeats" it into the next menu, which closed
+/// the moment it opened.
+fn close_on_escape_release(popover: &gtk::Popover) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let pressed = Rc::new(Cell::new(false));
+    {
+        let pressed = pressed.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key != gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            pressed.set(true);
+            glib::Propagation::Stop
+        });
+    }
+    let menu = popover.downgrade();
+    keys.connect_key_released(move |_, key, _, _| {
+        if key == gdk::Key::Escape && pressed.replace(false) {
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+            }
+        }
+    });
+    popover.add_controller(keys);
 }
 
 fn toggle_menu(button: &gtk::MenuButton) {

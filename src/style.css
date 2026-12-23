@@ -1,7 +1,7 @@
 /* splash-shell: what is specific to the shell. The shared look - panel,
  * panel buttons, workspace indicator, quick settings, feature toggles,
  * on-screen display, pill search entry, dash, app grid - and the glass itself
- * (.frosted-glass, .liquid-glass, .glass-card, button.glass) come from
+ * (.frosted-glass, .glass-card, button.glass) come from
  * SplashAdwaita, the SplashOS libadwaita (src/stylesheet/widgets/
  * _splashos.scss there). Here: sizes and places, no colors of glass. */
 
@@ -28,11 +28,11 @@ button.peek {
 button.peek:hover { background-color: alpha(white, 0.06); }
 
 /* the frosted backdrop of the app grid and search: the blurred wallpaper
- * (Overview::set_backdrop) fades in over the workspace cards; solid navy
- * until the blur is ready */
+ * (Overview::set_backdrop) fades in over the workspace cards; a solid
+ * dark gray until the blur is ready */
 .overview-backdrop { opacity: 0; transition: opacity 250ms ease; }
 .overview-backdrop.dimmed { opacity: 1; }
-.overview-backdrop.solid { background-color: #0d1424; } /* = OVERVIEW_BG */
+.overview-backdrop.solid { background-color: #141416; } /* = OVERVIEW_BG */
 
 /* ---- notifications, media: .glass-card (SplashAdwaita) --------------- */
 
@@ -59,7 +59,7 @@ button.notification-close { min-width: 22px; min-height: 22px; }
 /* the colour is seen below a script that does not draw, or fails */
 .desktop-widget {
   border-radius: 24px;
-  background-color: alpha(#16213a, 0.78);
+  background-color: alpha(#232326, 0.78);
   box-shadow: 0 4px 14px alpha(black, 0.30);
 }
 .desktop-widget.held { opacity: 0.8; }

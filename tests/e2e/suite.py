@@ -40,11 +40,12 @@ QS_WIFI_TILE, QS_WIFI_MORE = (1050, 239), (1238, 239)
 # quick settings (Wi-Fi page): HomeNet, Cafe Free, Neighbour:5G
 WIFI_BACK, WIFI_SWITCH = (942, 76), (1242, 76)
 WIFI_ROWS = {"HomeNet": (1050, 130), "Cafe Free": (1050, 185), "Neighbour:5G": (1050, 240)}
-# overview: two favorites (Ghostty, Settings) + the app grid button, centered
+# overview: six favorites (Surf, Files, Media, Store, Ghostty, Settings) +
+# the app grid button, centered
 # GNOME 47's overview at 1280x800 (src/layout.rs): search 44..80, dash
 # 64px icons in 80px items, 100px tall, 12px off the bottom
 SEARCH = (640, 62)
-DASH = {"Ghostty": (560, 738), "Settings": (640, 738), "Apps": (720, 738)}
+DASH = {"Ghostty": (720, 738), "Settings": (800, 738), "Apps": (880, 738)}
 CARD = (640, 384)  # the current workspace's card (y 95..673 without thumbnails)
 # workspace thumbnails (3 workspaces): 42x26 at y 101..127, 6px apart, centered
 THUMBS = [(592, 114), (640, 114), (688, 114)]

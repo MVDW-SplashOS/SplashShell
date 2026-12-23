@@ -159,6 +159,12 @@ pub fn grid_mode(area: Rect) -> (u32, u32) {
         .unwrap()
 }
 
+/// The free space left and right of the app grid's `columns`: what they do
+/// not need at 160px each, up to 12% of the width.
+pub fn grid_side(screen_w: i32, columns: u32) -> i32 {
+    ((screen_w - columns as i32 * 160) / 2).clamp(0, screen_w * 12 / 100)
+}
+
 /// scale's outer_margin (one value for all sides, inside the work area
 /// below the bar) that keeps the arranged windows inside the card.
 pub fn scale_margin(screen_w: i32, screen_h: i32) -> i32 {
@@ -216,6 +222,9 @@ mod tests {
         // landscape: GNOME's 4 rows x 6 columns or 3 x 8
         let mode = grid_mode(grid_area(1280, 800));
         assert!(mode == (4, 6) || mode == (3, 8), "{mode:?}");
+        assert_eq!(grid_side(1440, 8), 80);
+        assert_eq!(grid_side(2560, 8), 307);
+        assert_eq!(grid_side(1024, 8), 0, "small screens: all of the width");
         assert_eq!(grid_mode(Rect { x: 0.0, y: 0.0, w: 400.0, h: 1000.0 }), (8, 3));
     }
 

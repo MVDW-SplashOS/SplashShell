@@ -19,15 +19,15 @@ use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// The overview backdrop: SplashAdwaita's navy #0d1424. Also in style.css
+/// The overview backdrop: a neutral #141416. Also in style.css
 /// (.overview-backdrop.dimmed) and the splash-overview plugin's
 /// `background` option (plugin/splash-overview.xml, data/wayfire.ini).
-const OVERVIEW_BG: gdk::RGBA = gdk::RGBA::new(0.051, 0.078, 0.141, 1.0);
+const OVERVIEW_BG: gdk::RGBA = gdk::RGBA::new(0.078, 0.078, 0.086, 1.0);
 
 /// The tint over the blurred wallpaper (navy, so white text and the glass
 /// dash read on bright images too). The plugin gets the same.
-pub const BACKDROP_TINT: [f64; 4] = [0.051, 0.078, 0.141, 0.30];
-const BACKDROP_TINT_RGBA: gdk::RGBA = gdk::RGBA::new(0.051, 0.078, 0.141, 0.30);
+pub const BACKDROP_TINT: [f64; 4] = [0.078, 0.078, 0.086, 0.30];
+const BACKDROP_TINT_RGBA: gdk::RGBA = gdk::RGBA::new(0.078, 0.078, 0.086, 0.30);
 
 mod imp {
     use super::*;

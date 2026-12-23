@@ -220,10 +220,13 @@ static layout_t default_layout(wf::dimensions_t screen)
     return l;
 }
 
-static double ease_out_cubic(double t)
+/* A critically damped spring: starts gently, settles softly, never
+ * overshoots. */
+static double ease_spring(double t)
 {
-    t = std::clamp(t, 0.0, 1.0);
-    return 1.0 - std::pow(1.0 - t, 3.0);
+    constexpr double k = 7.0;
+    auto f = [] (double x) { return 1.0 - (1.0 + k * x) * std::exp(-k * x); };
+    return f(std::clamp(t, 0.0, 1.0)) / f(1.0);
 }
 
 template<class T>
@@ -391,7 +394,7 @@ struct wall_state_t
     double progress = 0;     // 0 = desktop, 1 = overview (radius, dimming)
     double radius   = 20;    // card corner radius at progress 1 (output px)
     int current     = 0;
-    wf::color_t background = {0.051, 0.078, 0.141, 1.0}; // #0d1424
+    wf::color_t background = {0.078, 0.078, 0.086, 1.0}; // #141416
     double neighbour_dim   = 0.80;
     std::vector<wf::geometry_t> thumbs; // workspace thumbnails, output-local
     /* resolution of the workspace buffers relative to the output: cards are
@@ -854,7 +857,9 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
     wayfire_toplevel_view focus_on_close = nullptr;
 
     // animation: viewport, progress and window spread go from *_from to *_to
-    std::chrono::steady_clock::time_point anim_start;
+    static constexpr double MAX_FRAME_MS = 34.0;
+    double anim_ms = 0; // how far the animation is
+    std::chrono::steady_clock::time_point anim_last; // its previous frame
     bool animating = false;
     wf::geometry_t vp_from, vp_to;
     double p_from = 0, p_to = 0;
@@ -1188,8 +1193,9 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             }
         }
 
-        anim_start = std::chrono::steady_clock::now();
-        animating  = true;
+        anim_ms   = 0;
+        anim_last = {};
+        animating = true;
         output->render->schedule_redraw();
     }
 
@@ -1220,10 +1226,21 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             return;
         }
 
-        double ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - anim_start).count();
-        double t = ms / std::max(1, (int)duration_ms);
-        apply_frame(ease_out_cubic(t));
+        /* The clock starts at the first frame that is drawn and a slow frame
+         * moves it by MAX_FRAME_MS at most: opening allocates and renders
+         * every workspace's buffer, and with a wall clock the animation was
+         * over before that first frame reached the screen (it jumped). */
+        auto now = std::chrono::steady_clock::now();
+        if (anim_last != std::chrono::steady_clock::time_point{})
+        {
+            anim_ms += std::min(MAX_FRAME_MS,
+                std::chrono::duration<double, std::milli>(now - anim_last).count());
+        }
+
+        anim_last = now;
+        // 0 ms (Reduced Animations): there at once
+        double t = (duration_ms > 0) ? anim_ms / (int)duration_ms : 1.0;
+        apply_frame(ease_spring(t));
         if (t >= 1.0)
         {
             animating = false;

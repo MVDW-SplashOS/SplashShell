@@ -49,6 +49,10 @@ pub struct WorkspaceView {
 
 type Listener<T> = RefCell<Vec<Box<dyn Fn(T)>>>;
 
+/// The dash and the search field glide in; shorter than the card's
+/// animation (wayfire.ini), so they are usable before it ends.
+const ENTER_MS: u32 = 280;
+
 pub struct Overview {
     pub window: gtk::ApplicationWindow,
     backdrop: gtk::Overlay,
@@ -92,6 +96,8 @@ pub struct Overview {
     plugin: bool,
     on_open: Listener<bool>,
     on_workspaces: Listener<WorkspaceView>,
+    /// the opening animation of the dash and the search field
+    entering: RefCell<Option<adw::TimedAnimation>>,
 }
 
 impl Overview {
@@ -222,6 +228,7 @@ impl Overview {
             plugin: wayfire::overview::available(),
             on_open: RefCell::default(),
             on_workspaces: RefCell::default(),
+            entering: RefCell::default(),
         });
 
         {
@@ -461,7 +468,8 @@ impl Overview {
     }
 
     pub fn open_page(self: &Rc<Self>, page: Page) {
-        if !self.open.get() {
+        let opened = !self.open.get();
+        if opened {
             self.open.set(true);
             self.refresh_views();
             self.refresh_workspaces();
@@ -476,6 +484,9 @@ impl Overview {
         }
         self.set_page(page);
         self.search.grab_focus();
+        if opened {
+            self.enter();
+        }
     }
 
     /// Hide the overview; `end_scale` also ends scale if it is running.
@@ -1001,7 +1012,8 @@ impl Overview {
             return;
         }
         let (w, h) = self.screen.get();
-        self.grid.fill(apps::all(), layout::grid_mode(layout::grid_area(w, h)));
+        let mode = layout::grid_mode(layout::grid_area(w, h));
+        self.grid.fill(apps::all(), mode, layout::grid_side(w, mode.1));
     }
 
     fn show_results(self: &Rc<Self>, query: &str) {
@@ -1023,12 +1035,30 @@ impl Overview {
         apps::launch(app);
     }
 
+    /// The dash rises and the search field drops into place while the
+    /// workspace card shrinks (the plugin's animation).
+    fn enter(&self) {
+        let (dash, search) = (self.dash_motion.clone(), self.search_motion.clone());
+        let target = adw::CallbackAnimationTarget::new(move |v| {
+            let left = 1.0 - v as f32;
+            dash.set(0.0, 40.0 * left, 1.0, v);
+            search.set(0.0, -16.0 * left, 1.0, v);
+        });
+        let anim = adw::TimedAnimation::new(&self.dash_motion, 0.0, 1.0, ENTER_MS, target);
+        anim.set_easing(adw::Easing::EaseOutCubic);
+        anim.play();
+        self.entering.replace(Some(anim));
+    }
+
     // ---- login intro --------------------------------------------------------
 
     /// The first overview after login: the dash icons fly in from below the
     /// screen one after another, the search field fades in.
     pub fn intro(self: &Rc<Self>, delay_ms: u32) {
         self.open_page(Page::Windows);
+        if let Some(a) = self.entering.take() {
+            a.skip(); // the intro has its own
+        }
         let items = self.dash_items.borrow().clone();
         let n = items.len().max(1) as f64;
         let screen_h = self.window.height().max(800) as f32;

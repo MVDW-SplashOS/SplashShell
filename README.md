@@ -7,14 +7,17 @@ like GNOME. The same binary is also the login screen
 
 - **Look** - GNOME 47's layout and sizes (32px top bar, 26px pills,
   the 24em search entry, a dash of 64px icons with 12px padding, 96px app
-  grid icons - `src/layout.rs` has GNOME's overview math) in two glass
-  materials from SplashAdwaita: what is read is frosted (the top bar, menus,
-  notifications, app windows' sidebars), what is touched is liquid (the
-  dash, pills, tiles, knobs, the on-screen display). Wayfire's `blur` plugin
-  frosts what is behind them and bends it along their rim (`glass` in
-  `data/wayfire.ini`, 0 turns that off); the overview's backdrop is the
-  wallpaper blurred (like GNOME with "Blur my Shell"), made once by the
-  shell (`wallpaper::blurred`) and drawn by the plugin.
+  grid icons - `src/layout.rs` has GNOME's overview math) with a quiet,
+  Apple-like finish from SplashAdwaita: neutral frosted glass, flat controls,
+  one hairline, soft shadows. Wayfire's `blur` plugin frosts what is behind
+  (`[blur]` in `data/wayfire.ini`; `glass` there bends the rim, off by
+  default); the overview's backdrop is the wallpaper blurred (like GNOME with
+  "Blur my Shell"), made once by the shell (`wallpaper::blurred`) and drawn by
+  the plugin.
+- **Motion** - the overview's card shrinks on a critically damped spring while
+  the dash and the search field glide in. Its clock starts at the first frame
+  drawn and a slow frame cannot skip ahead (`MAX_FRAME_MS` in the plugin), so
+  it also plays on a CPU renderer. Windows open from 92% of their size.
 - **Top bar** - the Activities button with the workspace indicator (a pill
   for the current workspace, dots for the others; scroll to switch), the
   clock with a calendar, and the status icons (network, volume, battery)
@@ -36,7 +39,7 @@ like GNOME. The same binary is also the login screen
   field, the current workspace as a rounded card on a dark backdrop with
   its windows arranged inside by Wayfire's `scale` plugin, the
   neighbouring workspaces peeking in from the sides (click to switch), and
-  the dash: favorites (Ghostty, Settings) | running apps | app grid.
+  the dash: favorites (Surf, Files, Media, Store, Ghostty, Settings) | running apps | app grid.
   With more than two workspaces a strip of workspace thumbnails sits above
   the card (click one to switch). Scrolling switches workspaces;
   middle-clicking a window closes it. Dash and app grid icons have GNOME's

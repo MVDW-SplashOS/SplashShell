@@ -11,7 +11,7 @@
 		</option>
 		<option name="background" type="color">
 			<_short>Backdrop color</_short>
-			<default>#0D1424FF</default>
+			<default>#141416FF</default>
 		</option>
 		<option name="neighbour_dim" type="double">
 			<_short>Brightness of the neighbouring workspaces</_short>

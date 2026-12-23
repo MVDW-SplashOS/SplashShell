@@ -56,6 +56,7 @@ pub struct AppGrid {
     apps: RefCell<Vec<gio::AppInfo>>,
     /// rows, columns
     mode: Cell<(u32, u32)>,
+    margin: Cell<i32>,
     open: RefCell<Option<String>>,
     dragging: Cell<bool>,
     /// fill it when the app that is held is let go: its tile has to stay
@@ -117,6 +118,7 @@ impl AppGrid {
             file,
             apps: RefCell::default(),
             mode: Cell::new((3, 8)),
+            margin: Cell::new(0),
             open: RefCell::default(),
             dragging: Cell::new(false),
             stale: Cell::new(false),
@@ -214,7 +216,9 @@ impl AppGrid {
 
     // ---- filling ----------------------------------------------------------------
 
-    pub fn fill(self: &Rc<Self>, apps: Vec<gio::AppInfo>, mode: (u32, u32)) {
+    /// `mode`: rows x columns; `side`: free space left and right of them.
+    pub fn fill(self: &Rc<Self>, apps: Vec<gio::AppInfo>, mode: (u32, u32), side: i32) {
+        self.margin.set(side);
         self.apps.replace(apps);
         self.mode.set(mode);
         self.refill();
@@ -240,6 +244,10 @@ impl AppGrid {
                 self.pages.append(&grid);
                 grid
             });
+            // on the page, not on the carousel: pages still slide in from
+            // the edge of the screen
+            grid.set_margin_start(self.margin.get());
+            grid.set_margin_end(self.margin.get());
             clear(&grid);
             for i in 0..per_page {
                 let (col, row) = ((i as u32 % cols) as i32, (i as u32 / cols) as i32);
@@ -534,7 +542,7 @@ mod tests {
             search: Box::new(move || s.set(s.get() + 1)),
         });
         // 2 rows of 5: two pages
-        grid.fill(apps.clone(), (2, 5));
+        grid.fill(apps.clone(), (2, 5), 0);
         let window = window(&grid.widget);
         let tile = |name: &str| with_text::<gtk::Button>(&grid.widget, name).unwrap_or_else(|| panic!("no tile {name}"));
         let is_there = |name: &str| with_text::<gtk::Button>(&grid.widget, name).is_some();
@@ -640,7 +648,7 @@ mod tests {
         let all = apps.clone();
         glib::timeout_add_local_once(Duration::from_millis(500), move || {
             assert!(g.dragging.get());
-            g.fill(all[..12].to_vec(), (2, 5));
+            g.fill(all[..12].to_vec(), (2, 5), 0);
             assert!(g.stale.get());
         });
         hands(&[at(&tile("App19")), "+1".into(), "640,300".into(), "w900".into(), "-1".into()]);
@@ -651,7 +659,7 @@ mod tests {
         until("the first page", || page() == 0.0);
 
         // fewer apps: a page less
-        grid.fill(apps[..4].to_vec(), (2, 5));
+        grid.fill(apps[..4].to_vec(), (2, 5), 0);
         assert_eq!(grid.pages.n_pages(), 1);
         // where nothing can be kept
         std::fs::remove_file(&file).unwrap();

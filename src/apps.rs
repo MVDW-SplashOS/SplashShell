@@ -5,7 +5,14 @@ use gtk::prelude::*;
 
 /// Default dash favorites, each the first installed of its alternatives
 /// (a slot with none installed is left out).
-const FAVORITES: &[&[&str]] = &[&[TERMINAL], SETTINGS];
+const FAVORITES: &[&[&str]] = &[
+    &["com.splashos.Surf.desktop"],
+    &["com.splashos.Files.desktop"],
+    &["com.splashos.Media.desktop"],
+    &["com.splashos.Store.desktop"],
+    &[TERMINAL],
+    SETTINGS,
+];
 
 /// Ghostty, the SplashOS terminal.
 const TERMINAL: &str = "com.mitchellh.ghostty.desktop";
