@@ -375,6 +375,11 @@ As in GNOME (`src/screenshot.rs`, `src/capture.rs`, `src/recorder.rs`,
 | `Ctrl+Alt+Shift+R` | the same question for a film, and the end of one |
 
 - Pictures are PNGs in `Pictures/Screenshots` and on the clipboard.
+- `D`, or the pencil, draws on the picture before it is taken
+  (`src/markup.rs`): blocks over what nobody should see, a pen, a
+  highlighter, arrows and boxes (`1` to `5`), with `Ctrl+Z`. A block is one
+  average colour with some chance in it: unlike a blur or real pixels, it
+  cannot be undone. Drawing on a window stays with that window.
 - Films are in `Videos/Screencasts`: VP8 in WebM, at most 30 pictures a
   second; MPEG-4 in MP4 when ffmpeg has no libvpx. The red button in the top
   bar shows how long it takes already and ends it.

@@ -39,6 +39,7 @@ mod layout;
 mod liveicon;
 mod logind;
 mod media;
+mod markup;
 mod mixer;
 mod motion;
 mod notify;

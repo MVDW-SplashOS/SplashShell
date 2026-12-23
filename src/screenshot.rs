@@ -1,12 +1,13 @@
 //! Screenshots and screen recordings, as in GNOME. Print holds the screen
 //! still and asks what to take: an area, a monitor or a window (S, C, W);
 //! V switches between picture and film, P shows the pointer, A records what
-//! the computer plays and M the microphone; Enter or Space takes it, Escape
-//! does not. Shift+Print takes everything at once,
+//! the computer plays and M the microphone; D draws on the picture first
+//! (src/markup.rs). Enter or Space takes it, Escape does not. Shift+Print takes everything at once,
 //! Alt+Print the window in use. Pictures go to Pictures/Screenshots and the
 //! clipboard, films to Videos/Screencasts (src/recorder.rs).
 
 use crate::capture::{self, Camera, Frame, Region};
+use crate::markup::{self, Mark, Pixels, Tool};
 use crate::recorder::{Film, Recorder, What};
 use crate::soundtrack::Sound;
 use crate::wayfire;
@@ -400,6 +401,27 @@ struct Thumb {
     at: Area,
 }
 
+/// A mark on what is taken.
+struct Drawn {
+    /// the window it is on; else it is on the screen
+    on: Option<u64>,
+    /// counts on over all monitors
+    turn: u32,
+    mark: Mark,
+    /// as it was painted the last time
+    node: RefCell<Option<gsk::RenderNode>>,
+}
+
+/// What draws, on every monitor.
+#[derive(Default)]
+struct Pen {
+    on: Cell<bool>,
+    tool: Cell<Tool>,
+    /// which of markup::COLORS
+    color: Cell<usize>,
+    turn: Cell<u32>,
+}
+
 mod imp {
     use super::*;
 
@@ -416,10 +438,22 @@ mod imp {
         pub(super) window: Cell<Option<u64>>,
         pub(super) hover: Cell<Option<u64>>,
         pub(super) held: Cell<Option<(Hold, Area)>>,
+        pub(super) pen: RefCell<Rc<Pen>>,
+        pub(super) marks: RefCell<Vec<Drawn>>,
+        /// the last of them follows the pointer
+        pub(super) drawing: Cell<bool>,
+        /// a film has none
+        pub(super) no_marks: Cell<bool>,
+        /// what a block takes its colour from
+        pub(super) pixels: RefCell<Option<(Option<u64>, Rc<Pixels>)>>,
+        /// all of what lies over this and fades
+        pub(super) over: glib::WeakRef<gtk::Widget>,
         /// glass that lies over this, and how round it is
         pub(super) glass: RefCell<Vec<(glib::WeakRef<gtk::Widget>, f32)>>,
         /// the panel, making way
         pub(super) moving: RefCell<Option<adw::TimedAnimation>>,
+        /// told when a mark is there
+        pub(super) marked: RefCell<Option<Box<dyn Fn()>>>,
         /// told when something here is chosen
         pub(super) touched: RefCell<Option<Box<dyn Fn()>>>,
     }
@@ -486,6 +520,12 @@ impl Stage {
         }
     }
 
+    fn touched_marks(&self) {
+        if let Some(f) = self.imp().marked.borrow().as_ref() {
+            f();
+        }
+    }
+
     /// The picture that is shown: with or without the pointer.
     fn picture(&self) -> Option<gdk::Texture> {
         let i = self.imp();
@@ -518,9 +558,9 @@ impl Stage {
     /// the compositor cannot do it. The glass itself is style.css.
     fn draw_glass(&self, snapshot: &gtk::Snapshot) {
         for (w, round) in self.imp().glass.borrow().iter().filter_map(|(w, r)| Some((w.upgrade()?, *r))) {
-            let Some(r) = w.compute_bounds(self).filter(|r| r.width() > 0.0) else { continue };
+            let Some(r) = w.compute_bounds(self).filter(|r| w.is_mapped() && r.width() > 0.0) else { continue };
             // it fades in with the panel
-            let seen = w.parent().map_or(1.0, |p| p.opacity());
+            let seen = self.imp().over.upgrade().map_or(1.0, |p| p.opacity());
             snapshot.push_opacity(seen);
             snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(r, round.min(r.height() / 2.0)));
             snapshot.push_blur(BLUR as f64);
@@ -536,7 +576,7 @@ impl Stage {
 
     /// The panel makes way for an area that is being drawn.
     fn aside(&self, away: bool) {
-        let Some(around) = self.imp().glass.borrow().first().and_then(|g| g.0.upgrade()?.parent()) else { return };
+        let Some(around) = self.imp().over.upgrade() else { return };
         let (panel, me) = (around.clone(), self.downgrade());
         let target = adw::CallbackAnimationTarget::new(move |v| {
             panel.set_opacity(v);
@@ -561,6 +601,7 @@ impl Stage {
         let accent = self.color();
         if i.mode.get() != Mode::Window {
             snapshot.append_scaled_texture(&picture, gsk::ScalingFilter::Linear, &screen);
+            self.draw_marks(snapshot, None);
         }
         match i.mode.get() {
             Mode::Area => {
@@ -600,6 +641,7 @@ impl Stage {
                     let r = t.at.rect();
                     snapshot.append_outset_shadow(&gsk::RoundedRect::from_rect(r, 12.0), &gdk::RGBA::new(0.0, 0.0, 0.0, 0.45), 0.0, 6.0, 0.0, 18.0);
                     snapshot.append_scaled_texture(&t.texture, gsk::ScalingFilter::Trilinear, &r);
+                    self.draw_marks(snapshot, Some(t.id));
                     let (on, over) = (i.window.get() == Some(t.id), i.hover.get() == Some(t.id));
                     if on || over {
                         frame(snapshot, r.inset_r(-3.0, -3.0), 14.0, 4.0, if on { accent } else { gdk::RGBA::new(1.0, 1.0, 1.0, 0.35) });
@@ -623,6 +665,111 @@ impl Stage {
                 }
             }
         }
+    }
+
+    // ---- marks ----
+
+    /// Where what is drawn on begins, and how large a pixel of it is here.
+    fn ground(&self, on: Option<u64>) -> Option<(f64, f64, f64)> {
+        let Some(id) = on else { return Some((0.0, 0.0, 1.0)) };
+        let thumbs = self.imp().thumbs.borrow();
+        let t = thumbs.iter().find(|t| t.id == id)?;
+        Some((t.at.x, t.at.y, t.at.w / t.texture.width() as f64))
+    }
+
+    fn draw_marks(&self, snapshot: &gtk::Snapshot, on: Option<u64>) {
+        let i = self.imp();
+        let marks = i.marks.borrow();
+        let mut here = marks.iter().filter(|m| m.on == on).peekable();
+        let Some((x, y, scale)) = self.ground(on).filter(|_| !i.no_marks.get() && here.peek().is_some()) else { return };
+        if let Some(t) = i.thumbs.borrow().iter().find(|t| Some(t.id) == on) {
+            snapshot.push_clip(&t.at.rect());
+        }
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+        snapshot.scale(scale as f32, scale as f32);
+        for m in here {
+            let mut node = m.node.borrow_mut();
+            if node.is_none() {
+                let own = gtk::Snapshot::new();
+                let (x, y, w, h) = m.mark.bounds();
+                let cr = own.append_cairo(&Area { x, y, w, h }.rect());
+                let _ = m.mark.draw(&cr);
+                drop(cr);
+                *node = own.to_node();
+            }
+            if let Some(n) = node.as_ref() {
+                snapshot.append_node(n);
+            }
+        }
+        snapshot.restore();
+        if on.is_some() {
+            snapshot.pop();
+        }
+    }
+
+    /// A mark begins; false: there is nothing to draw on.
+    fn put(&self, x: f64, y: f64) -> bool {
+        let i = self.imp();
+        let on = match i.mode.get() {
+            Mode::Window => match self.thumb_at(x, y) {
+                None => return false,
+                on => on,
+            },
+            _ => None,
+        };
+        let Some((left, top, scale)) = self.ground(on) else { return false };
+        let pen = i.pen.borrow().clone();
+        pen.turn.set(pen.turn.get() + 1);
+        let mark = Mark::new(pen.tool.get(), markup::COLORS[pen.color.get()].1, 1.0 / scale, ((x - left) / scale, (y - top) / scale));
+        i.marks.borrow_mut().push(Drawn { on, turn: pen.turn.get(), mark, node: RefCell::default() });
+        i.drawing.set(true);
+        self.aside(true);
+        true
+    }
+
+    /// A pen was here on its way.
+    fn pass(&self, at: (f64, f64)) {
+        let mut marks = self.imp().marks.borrow_mut();
+        let Some(m) = marks.last_mut().filter(|m| matches!(m.mark.tool, Tool::Pen | Tool::Highlighter)) else { return };
+        let Some((left, top, scale)) = self.ground(m.on) else { return };
+        m.mark.pull(((at.0 - left) / scale, (at.1 - top) / scale));
+    }
+
+    fn pull_mark(&self, to: (f64, f64)) {
+        let i = self.imp();
+        let Some((on, tool)) = i.marks.borrow().last().map(|m| (m.on, m.mark.tool)) else { return };
+        let Some((left, top, scale)) = self.ground(on) else { return };
+        let pixels = (tool == Tool::Censor).then(|| self.pixels(on)).flatten();
+        let mut marks = i.marks.borrow_mut();
+        let m = marks.last_mut().expect("just seen");
+        m.mark.pull(((to.0 - left) / scale, (to.1 - top) / scale));
+        if let Some(p) = pixels {
+            let each = if on.is_some() { 1.0 } else { p.0 };
+            m.mark.color = p.1.average(m.mark.covers(), each);
+        }
+        m.node.replace(None);
+        drop(marks);
+        self.queue_draw();
+    }
+
+    /// Of the window or the screen, and how many there are to one on it.
+    fn pixels(&self, on: Option<u64>) -> Option<(f64, Rc<Pixels>)> {
+        let i = self.imp();
+        let t = match on {
+            None => i.plain.borrow().clone(),
+            on => i.thumbs.borrow().iter().find(|t| Some(t.id) == on).map(|t| t.texture.clone()),
+        }?;
+        let mut kept = i.pixels.borrow_mut();
+        if kept.as_ref().is_none_or(|k| k.0 != on) {
+            *kept = Some((on, Rc::new(Pixels::of(&t))));
+        }
+        kept.as_ref().map(|k| (t.width() as f64 / self.size().0, k.1.clone()))
+    }
+
+    /// What goes into the picture of this window, or of the screen.
+    fn marks(&self, on: Option<u64>) -> Vec<Mark> {
+        self.imp().marks.borrow().iter().filter(|m| m.on == on).map(|m| m.mark.clone()).collect()
     }
 
     // ---- the pointer ----
@@ -653,6 +800,15 @@ impl Stage {
         let me = self.downgrade();
         drag.connect_drag_update(move |g, dx, dy| {
             if let (Some(s), Some(from)) = (me.upgrade(), g.start_point()) {
+                // GTK tells one place for every picture; a pen went by all
+                // of these (this covers the whole window: the same places)
+                if s.imp().drawing.get() {
+                    for t in g.current_event().map(|e| e.history()).unwrap_or_default() {
+                        if t.flags().contains(gdk::AxisFlags::X | gdk::AxisFlags::Y) {
+                            s.pass((t.axes()[gdk::ffi::GDK_AXIS_X as usize], t.axes()[gdk::ffi::GDK_AXIS_Y as usize]));
+                        }
+                    }
+                }
                 s.pull(from, (from.0 + dx, from.1 + dy));
             }
         });
@@ -671,6 +827,7 @@ impl Stage {
             return;
         }
         let cursor = match i.mode.get() {
+            Mode::Area | Mode::Screen if i.pen.borrow().on.get() => "crosshair",
             Mode::Area => match i.area.get().map_or(Hold::New, |a| a.hold(x, y)) {
                 Hold::New => "crosshair",
                 Hold::Whole => "move",
@@ -687,7 +844,8 @@ impl Stage {
                 if i.hover.replace(t) != t {
                     self.queue_draw();
                 }
-                if t.is_some() { "pointer" } else { "default" }
+                let draws = i.pen.borrow().on.get();
+                if t.is_none() { "default" } else if draws { "crosshair" } else { "pointer" }
             }
         };
         self.set_cursor_from_name(Some(cursor));
@@ -695,7 +853,9 @@ impl Stage {
 
     fn press(&self, x: f64, y: f64) {
         let i = self.imp();
+        let draws = i.pen.borrow().on.get() && self.put(x, y);
         match i.mode.get() {
+            Mode::Area if draws => {}
             Mode::Area => {
                 let a = i.area.get().unwrap_or_default();
                 let hold = i.area.get().map_or(Hold::New, |a| a.hold(x, y));
@@ -717,6 +877,9 @@ impl Stage {
 
     fn pull(&self, from: (f64, f64), to: (f64, f64)) {
         let i = self.imp();
+        if i.drawing.get() {
+            return self.pull_mark(to);
+        }
         let Some((hold, a)) = i.held.get() else { return };
         let new = a.dragged(hold, from, to, self.size());
         if hold == Hold::New && new.w < LEAST && new.h < LEAST {
@@ -732,6 +895,12 @@ impl Stage {
 
     fn let_go(&self) {
         let i = self.imp();
+        if i.drawing.replace(false) {
+            i.marks.borrow_mut().pop_if(|m| !m.mark.counts());
+            self.aside(false);
+            self.touched_marks();
+            return self.queue_draw();
+        }
         let Some((_, before)) = i.held.take() else { return };
         self.aside(false);
         if let Some(a) = i.area.get().filter(|a| a.w < LEAST || a.h < LEAST) {
@@ -773,6 +942,13 @@ struct Session {
     pointer: gtk::ToggleButton,
     computer: gtk::ToggleButton,
     microphone: gtk::ToggleButton,
+    draw: gtk::ToggleButton,
+    /// the tools, in a bar of their own
+    bar: gtk::Box,
+    tools: Vec<(Tool, gtk::ToggleButton)>,
+    colors: Vec<gtk::ToggleButton>,
+    undo: gtk::Button,
+    pen: Rc<Pen>,
     take: gtk::Button,
     thumbs: Cell<bool>,
 }
@@ -784,6 +960,20 @@ impl Session {
 
     fn sound(&self) -> Sound {
         Sound { computer: self.computer.is_active(), microphone: self.microphone.is_active() }
+    }
+
+    /// The last mark goes.
+    fn undo(&self) {
+        let last = self.layers.iter().filter_map(|l| l.1.imp().marks.borrow().last().map(|m| (m.turn, &l.1))).max_by_key(|m| m.0);
+        if let Some((_, st)) = last.filter(|l| !l.1.imp().drawing.get()) {
+            st.imp().marks.borrow_mut().pop();
+            st.queue_draw();
+        }
+        self.count();
+    }
+
+    fn count(&self) {
+        self.undo.set_sensitive(self.layers.iter().any(|l| !l.1.imp().marks.borrow().is_empty()));
     }
 
     fn close(&self) {
@@ -802,6 +992,8 @@ pub struct Screenshots {
     area: RefCell<Option<(String, Area)>>,
     show_pointer: Cell<bool>,
     sound: Cell<Sound>,
+    tool: Cell<Tool>,
+    color: Cell<usize>,
     monitors: Box<dyn Fn() -> Vec<gdk::Monitor>>,
     me: Weak<Screenshots>,
 }
@@ -838,6 +1030,8 @@ impl Screenshots {
             show_pointer: Cell::default(),
             // the microphone only when it is asked for
             sound: Cell::new(Sound { computer: true, microphone: false }),
+            tool: Cell::default(),
+            color: Cell::default(),
             monitors: Box::new(monitors),
             me: me.clone(),
         })
@@ -932,7 +1126,8 @@ impl Screenshots {
         let computer = round("audio-volume-high-symbolic", "Record Computer Sound (A)");
         let microphone = round("audio-input-microphone-symbolic", "Record Microphone (M)");
         let with = gtk::Box::builder().spacing(4).halign(gtk::Align::End).valign(gtk::Align::Center).build();
-        for b in [&computer, &microphone, &pointer] {
+        let draw = round("document-edit-symbolic", "Draw on the Picture (D)");
+        for b in [&computer, &microphone, &draw, &pointer] {
             with.append(b);
         }
         let below = gtk::CenterBox::new();
@@ -943,12 +1138,65 @@ impl Screenshots {
         panel.append(&kinds);
         panel.append(&below);
         let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close (Esc)").css_classes(["circular", "frosted-glass", "capture-close"]).halign(gtk::Align::End).valign(gtk::Align::Start).build();
-        let around = gtk::Overlay::builder().child(&panel).halign(gtk::Align::Center).valign(gtk::Align::End).margin_bottom(48).build();
-        around.add_overlay(&close);
-        let glass = |w: &gtk::Widget, round: f32| (w.downgrade(), round);
-        stage.imp().glass.replace(vec![glass(panel.upcast_ref(), 32.0), glass(close.upcast_ref(), 99.0)]);
+        let with_close = gtk::Overlay::builder().child(&panel).halign(gtk::Align::Center).build();
+        with_close.add_overlay(&close);
 
-        let s = Rc::new(Session { shots, layers: layers.clone(), modes, film: video, photo, pointer, computer, microphone, take: take.clone(), thumbs: Cell::new(false) });
+        // ---- what draws
+        let painted = |size: i32, f: Box<dyn Fn(&gtk::DrawingArea, &gtk::cairo::Context)>| {
+            let d = gtk::DrawingArea::builder().content_width(size).content_height(size).halign(gtk::Align::Center).valign(gtk::Align::Center).build();
+            d.set_draw_func(move |d, cr, _, _| f(d, cr));
+            d
+        };
+        let bar = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).visible(false).css_classes(["frosted-glass", "capture-bar"]).build();
+        let names = [
+            (Tool::Censor, "Censor (1)"),
+            (Tool::Pen, "Pen (2)"),
+            (Tool::Highlighter, "Highlighter (3)"),
+            (Tool::Arrow, "Arrow (4)"),
+            (Tool::Box, "Box (5)"),
+        ];
+        let tools: Vec<(Tool, gtk::ToggleButton)> = names
+            .into_iter()
+            .map(|(tool, tip)| {
+                let b = round("", tip);
+                b.set_child(Some(&painted(16, Box::new(move |d, cr| {
+                    let c = d.color();
+                    cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+                    let _ = markup::icon(cr, tool);
+                }))));
+                bar.append(&b);
+                (tool, b)
+            })
+            .collect();
+        let line = || gtk::Separator::builder().orientation(gtk::Orientation::Vertical).build();
+        bar.append(&line());
+        let colors: Vec<gtk::ToggleButton> = markup::COLORS
+            .into_iter()
+            .map(|(name, color)| {
+                let b = round("", name);
+                b.add_css_class("capture-color");
+                b.set_child(Some(&painted(18, Box::new(move |_, cr| {
+                    let _ = markup::swatch(cr, color);
+                }))));
+                bar.append(&b);
+                b
+            })
+            .collect();
+        bar.append(&line());
+        let undo = gtk::Button::builder().icon_name("edit-undo-symbolic").tooltip_text("Undo (Ctrl+Z)").sensitive(false).css_classes(["flat", "capture-option"]).build();
+        bar.append(&undo);
+        tools.iter().skip(1).for_each(|t| t.1.set_group(Some(&tools[0].1)));
+        colors.iter().skip(1).for_each(|c| c.set_group(Some(&colors[0])));
+        let pen = Rc::new(Pen::default());
+
+        let around = gtk::Box::builder().orientation(gtk::Orientation::Vertical).halign(gtk::Align::Center).valign(gtk::Align::End).margin_bottom(48).build();
+        around.append(&bar);
+        around.append(&with_close);
+        let glass = |w: &gtk::Widget, round: f32| (w.downgrade(), round);
+        stage.imp().glass.replace(vec![glass(panel.upcast_ref(), 32.0), glass(close.upcast_ref(), 99.0), glass(bar.upcast_ref(), 99.0)]);
+        stage.imp().over.set(Some(around.upcast_ref()));
+
+        let s = Rc::new(Session { shots, layers: layers.clone(), modes, film: video, photo, pointer, computer, microphone, draw, bar, tools, colors, undo, pen, take: take.clone(), thumbs: Cell::new(false) });
 
         // ---- as it was the last time
         let old = self.area.borrow().clone();
@@ -959,6 +1207,13 @@ impl Screenshots {
             }
             window.set_child(Some(&over));
             st.imp().chosen.set(n == 0);
+            st.imp().pen.replace(s.pen.clone());
+            let weak = Rc::downgrade(&s);
+            st.imp().marked.replace(Some(Box::new(move || {
+                if let Some(s) = weak.upgrade() {
+                    s.count();
+                }
+            })));
             let (w, h) = (shot.place.w, shot.place.h);
             st.imp().area.set(match &old {
                 Some((name, a)) if *name == shot.name && a.x + a.w <= w && a.y + a.h <= h => Some(*a),
@@ -993,7 +1248,24 @@ impl Screenshots {
         s.computer.set_active(self.sound.get().computer);
         s.microphone.set_active(self.sound.get().microphone);
 
+        s.tools.iter().find(|t| t.0 == self.tool.get()).expect("all are there").1.set_active(true);
+        s.colors[self.color.get()].set_active(true);
+
         // ---- what the buttons and keys do
+        for b in s.tools.iter().map(|t| &t.1).chain(&s.colors) {
+            let (me, weak) = (self.me.clone(), Rc::downgrade(&s));
+            b.connect_toggled(move |b| {
+                if let (true, Some(me), Some(s)) = (b.is_active(), me.upgrade(), weak.upgrade()) {
+                    me.refresh(&s);
+                }
+            });
+        }
+        let weak = Rc::downgrade(&s);
+        s.undo.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.undo();
+            }
+        });
         for (_, b) in &s.modes {
             let (me, weak) = (self.me.clone(), Rc::downgrade(&s));
             b.connect_toggled(move |b| {
@@ -1002,7 +1274,7 @@ impl Screenshots {
                 }
             });
         }
-        for b in [&s.film, &s.pointer, &s.computer, &s.microphone] {
+        for b in [&s.film, &s.pointer, &s.computer, &s.microphone, &s.draw] {
             let (me, weak) = (self.me.clone(), Rc::downgrade(&s));
             b.connect_toggled(move |_| {
                 if let (Some(me), Some(s)) = (me.upgrade(), weak.upgrade()) {
@@ -1079,9 +1351,21 @@ impl Screenshots {
         } else {
             s.take.remove_css_class("film");
         }
+        // ---- drawing: on pictures only
+        let draws = s.draw.is_active() && !film;
+        s.draw.set_visible(!film);
+        s.bar.set_visible(draws);
+        self.tool.set(s.tools.iter().find(|t| t.1.is_active()).map_or(Tool::default(), |t| t.0));
+        self.color.set(s.colors.iter().position(|c| c.is_active()).unwrap_or(0));
+        s.pen.on.set(draws);
+        s.pen.tool.set(self.tool.get());
+        s.pen.color.set(self.color.get());
+        // a block has the colour of what it covers
+        s.colors.iter().for_each(|c| c.set_sensitive(self.tool.get() != Tool::Censor));
         s.take.set_tooltip_text(Some(if film { "Record (Enter)" } else { "Take a Screenshot (Enter)" }));
         for (_, st) in &s.layers {
             st.imp().mode.set(mode);
+            st.imp().no_marks.set(film);
             st.imp().show_pointer.set(s.pointer.is_active() && mode != Mode::Window);
             st.queue_draw();
         }
@@ -1110,7 +1394,15 @@ impl Screenshots {
         };
         use gdk::Key as K;
         match key.to_lower() {
+            // first the pen is put away
+            K::Escape if s.pen.on.get() => s.draw.set_active(false),
             K::Escape => self.dismiss(),
+            K::z if ctrl => s.undo(),
+            K::d if !s.film.is_active() => s.draw.set_active(!s.draw.is_active()),
+            K::_1 | K::_2 | K::_3 | K::_4 | K::_5 if s.pen.on.get() => {
+                let n = key.to_unicode().and_then(|c| c.to_digit(10)).unwrap_or(1) as usize;
+                s.tools[n - 1].1.set_active(true);
+            }
             K::Return | K::KP_Enter | K::space => self.take(),
             // a picture goes to the clipboard anyway
             K::c if ctrl => self.take(),
@@ -1152,7 +1444,7 @@ impl Screenshots {
                 Mode::Window => {
                     let id = i.window.get()?;
                     let t = i.thumbs.borrow().iter().find(|t| t.id == id)?.clone();
-                    Some((shot, st, t.at, Some(t.texture)))
+                    Some((shot, st, t.at, Some((t.texture, st.marks(Some(id))))))
                 }
             }
         });
@@ -1165,14 +1457,23 @@ impl Screenshots {
             return;
         }
         let Some(whole) = stage.picture() else { return };
+        let marks = stage.marks(None);
         let (name, screen) = (shot.name.clone(), (shot.place.w, shot.place.h));
         let mode = s.mode();
         self.dismiss();
         self.flash(&name, area);
-        self.save(move || match window {
-            Some(t) => Some(t),
-            None if mode == Mode::Screen => Some(whole),
-            None => Some(cut(&whole, area, screen)),
+        // never without the marks: something may be under them
+        self.save(move || {
+            let marked = |t: gdk::Texture, marks: &[Mark], scale: f64| if marks.is_empty() { Some(t) } else { markup::apply(&t, marks, scale) };
+            if let Some((t, marks)) = window {
+                return marked(t, &marks, 1.0);
+            }
+            let scale = whole.width() as f64 / screen.0;
+            let whole = marked(whole, &marks, scale)?;
+            Some(match mode {
+                Mode::Screen => whole,
+                _ => cut(&whole, area, screen),
+            })
         });
     }
 
