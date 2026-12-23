@@ -94,6 +94,8 @@ pub struct Notifications {
     last_id: Cell<u32>,
     unread: Cell<bool>,
     quiet: Cell<bool>,
+    /// the overview is open: banners go over it
+    overview: Cell<bool>,
     /// told (unread, quiet)
     changed: RefCell<Vec<Changed>>,
     quiet_switch: gtk::Switch,
@@ -137,7 +139,7 @@ impl Notifications {
 
         let n = Rc::new(Notifications {
             window, motion, holder, panel, list, pages, clear, bus: RefCell::default(), notes: RefCell::default(), waiting: RefCell::default(), shown: Cell::default(), timer: RefCell::default(),
-            animation: RefCell::default(), last_id: Cell::new(0), unread: Cell::new(false), quiet: Cell::new(quiet.is_active()), changed: RefCell::default(), quiet_switch: quiet.clone(),
+            animation: RefCell::default(), last_id: Cell::new(0), unread: Cell::new(false), quiet: Cell::new(quiet.is_active()), overview: Cell::new(false), changed: RefCell::default(), quiet_switch: quiet.clone(),
         });
         let weak = Rc::downgrade(&n);
         quiet.connect_active_notify(move |s| {
@@ -416,9 +418,20 @@ impl Notifications {
         // floats over windows: frosted like the menus
         card.add_css_class("frosted-glass");
         self.holder.append(&card);
-        // over fullscreen windows only when it matters
-        self.window.set_layer(if n.urgent { Layer::Overlay } else { Layer::Top });
+        self.place(n.urgent);
         true
+    }
+
+    /// Over fullscreen windows only when it matters; always over the
+    /// overview, whose search field is in the same place.
+    fn place(&self, urgent: bool) {
+        self.window.set_layer(if urgent || self.overview.get() { Layer::Overlay } else { Layer::Top });
+    }
+
+    pub fn set_overview(&self, open: bool) {
+        self.overview.set(open);
+        let urgent = self.notes.borrow().iter().any(|n| Some(n.id) == self.shown.get() && n.urgent);
+        self.place(urgent);
     }
 
     fn animate(self: &Rc<Self>, show: bool) {

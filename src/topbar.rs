@@ -37,7 +37,12 @@ impl TopBar {
         self.indicator.set(current, count);
     }
 
+    /// The overview is on the overlay layer. A menu is on the layer of its
+    /// bar: on the top layer the search field was drawn over an open menu,
+    /// and took its clicks. Back on the desktop the bar goes under
+    /// fullscreen windows again.
     pub fn set_overview(&self, open: bool) {
+        self.window.set_layer(if open { Layer::Overlay } else { Layer::Top });
         if open {
             self.bar.add_css_class("translucent");
             self.activities.add_css_class("checked");

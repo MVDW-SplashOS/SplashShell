@@ -86,7 +86,7 @@ pub struct Overview {
     _app_monitor: gio::AppInfoMonitor,
     /// an input region update waits for the frame's layout
     layout_queued: Cell<bool>,
-    open: Cell<bool>,
+    pub open: Cell<bool>,
     page: Cell<Page>,
     scale_active: Cell<bool>,
     views: RefCell<Vec<wayfire::View>>,
@@ -679,19 +679,26 @@ impl Overview {
     /// size, or none, and the region missed parts of it.)
     fn update_layout_soon(self: &Rc<Self>) {
         // not realized yet: connect_map comes back here
-        let Some(clock) = self.window.frame_clock() else { return };
-        if self.layout_queued.replace(true) {
+        if self.window.frame_clock().is_none() || self.layout_queued.replace(true) {
             return;
         }
         let this = self.clone();
+        self.after_frame(move || {
+            this.layout_queued.set(false);
+            this.update_layout();
+        });
+    }
+
+    /// Do `f` once, when the next frame is drawn.
+    pub fn after_frame(&self, f: impl Fn() + 'static) {
+        let Some(clock) = self.window.frame_clock() else { return };
         let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
         let h = handler.clone();
         handler.set(Some(clock.connect_after_paint(move |clock| {
             if let Some(id) = h.take() {
                 clock.disconnect(id);
             }
-            this.layout_queued.set(false);
-            this.update_layout();
+            f();
         })));
         clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
     }

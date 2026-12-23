@@ -366,6 +366,21 @@ fn start(app: &adw::Application) {
     }
     let plugin = overview.uses_plugin();
 
+    // a banner that is already there goes over the overview, which comes to
+    // the front of its layer with its first frame: after that
+    {
+        let notes = shell.notes.clone();
+        let ov = Rc::downgrade(&overview);
+        overview.connect_open(move |open| {
+            if !open {
+                notes.set_overview(false);
+            } else if let Some(ov) = ov.upgrade() {
+                let (notes, weak) = (notes.clone(), Rc::downgrade(&ov));
+                ov.after_frame(move || notes.set_overview(weak.upgrade().is_some_and(|ov| ov.open.get())));
+            }
+        });
+    }
+
     // overview open/close: the top bar goes transparent; without the plugin
     // the primary's backdrop also turns into the workspace card (in step
     // with scale's own animation)
