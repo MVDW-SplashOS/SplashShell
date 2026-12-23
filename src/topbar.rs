@@ -12,6 +12,8 @@ use crate::notify::Notifications;
 use crate::osd::Osd;
 use crate::quicksettings::QuickSettings;
 use std::cell::Cell;
+use crate::recorder::clock;
+use crate::screenshot::Screenshots;
 use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -25,6 +27,8 @@ pub struct TopBar {
     clock_button: gtk::MenuButton,
     indicator: WorkspaceIndicator,
     bar: gtk::CenterBox,
+    /// while the screen is recorded: for how long; it ends it
+    recording: gtk::Button,
 }
 
 impl TopBar {
@@ -58,6 +62,32 @@ impl TopBar {
     /// Super+S (GNOME: the quick settings).
     pub fn toggle_quick_settings(&self) {
         toggle_menu(&self.quick.button);
+    }
+
+    /// The camera in the quick settings, and what says that it records.
+    pub fn connect_screenshots(&self, s: &Rc<Screenshots>) {
+        let time = gtk::Label::builder().css_classes(["numeric"]).build();
+        let inside = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        inside.append(&time);
+        inside.append(&gtk::Image::from_icon_name("media-playback-stop-symbolic"));
+        self.recording.set_child(Some(&inside));
+        let recorder = Rc::downgrade(&s.recorder);
+        self.recording.connect_clicked(move |_| {
+            if let Some(r) = recorder.upgrade() {
+                r.stop();
+            }
+        });
+        let button = self.recording.clone();
+        s.recorder.connect_changed(move |seconds| {
+            button.set_visible(seconds.is_some());
+            time.set_text(&clock(seconds.unwrap_or(0)));
+        });
+        let shots = Rc::downgrade(s);
+        self.quick.connect_screenshot(move || {
+            if let Some(s) = shots.upgrade() {
+                s.open(false);
+            }
+        });
     }
 
     /// Scrolling on the workspace indicator switches workspace.
@@ -167,6 +197,8 @@ pub fn new(app: &adw::Application, monitor: &gdk::Monitor, osd: Rc<Osd>, notes: 
     // ---- system status: quick settings ----------------------------------
     let quick = QuickSettings::new(osd, notes, &menu, system_action);
     let end = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let recording = gtk::Button::builder().tooltip_text("Stop Recording").visible(false).css_classes(["panel-button", "screen-recording"]).build();
+    end.append(&recording);
     end.append(&quick.tray.widget);
     end.append(&quick.button);
 
@@ -178,7 +210,7 @@ pub fn new(app: &adw::Application, monitor: &gdk::Monitor, osd: Rc<Osd>, notes: 
     let motion = Motion::new(&bar);
     window.set_child(Some(&motion));
 
-    let topbar = TopBar { window, activities, motion, quick, clock_button, indicator, bar };
+    let topbar = TopBar { window, activities, motion, quick, clock_button, indicator, bar, recording };
     topbar.set_workspaces(0, 1);
     for button in [&topbar.clock_button, &topbar.quick.button] {
         if let Some(popover) = button.popover() {

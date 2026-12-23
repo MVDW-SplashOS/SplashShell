@@ -22,6 +22,7 @@ mod adwx;
 mod appgrid;
 mod apps;
 mod background;
+mod capture;
 #[cfg(feature = "coverage")]
 mod coverage;
 mod desktopicons;
@@ -44,7 +45,9 @@ mod overview;
 mod pictures;
 mod qslayout;
 mod quicksettings;
+mod recorder;
 mod renderer;
+mod screenshot;
 mod sources;
 mod system;
 mod topbar;
@@ -81,6 +84,7 @@ struct Shell {
     backgrounds: Rc<background::Backgrounds>,
     widgets: Rc<widgets::Widgets>,
     icons: Rc<desktopicons::DesktopIcons>,
+    screenshots: Rc<screenshot::Screenshots>,
     primary: RefCell<gdk::Monitor>,
     /// monitors whose resizing we follow
     watched: RefCell<Vec<glib::WeakRef<gdk::Monitor>>>,
@@ -225,6 +229,11 @@ fn main() -> glib::ExitCode {
                     // the splash-displays plugin: another primary monitor
                     Some("--displays-changed") => shell.monitors_changed(),
                     Some("--quick-settings") => shell.bar.toggle_quick_settings(),
+                    // Print and its friends, GNOME's
+                    Some("--screenshot") => shell.screenshots.open(false),
+                    Some("--screenshot-screen") => shell.screenshots.everything(),
+                    Some("--screenshot-window") => shell.screenshots.window(),
+                    Some("--record") => shell.screenshots.open(true),
                     // media keys (Wayfire [command] bindings)
                     Some("--volume-up") => shell.quick.volume_up(),
                     Some("--volume-down") => shell.quick.volume_down(),
@@ -266,6 +275,8 @@ fn preview() -> glib::ExitCode {
 fn start(app: &adw::Application) {
     // keep running without a regular window
     std::mem::forget(app.hold());
+    // who its notifications are from
+    glib::set_application_name("SplashOS");
 
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::PreferDark);
     let provider = gtk::CssProvider::new();
@@ -312,6 +323,8 @@ fn start(app: &adw::Application) {
             }
         });
     }
+    let screenshots = screenshot::Screenshots::new(app, self::monitors);
+    bar.connect_screenshots(&screenshots);
     let shell = Rc::new(Shell {
         overview: overview.clone(),
         quick: bar.quick.clone(),
@@ -321,6 +334,7 @@ fn start(app: &adw::Application) {
         backgrounds: backgrounds.clone(),
         widgets: widgets::Widgets::new(app),
         icons: desktopicons::DesktopIcons::new(),
+        screenshots,
         primary: RefCell::new(primary),
         watched: RefCell::default(),
     });

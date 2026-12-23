@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<wayfire>
+	<plugin name="splash-capture">
+		<_short>SplashOS Capture</_short>
+		<_long>Pictures of single windows for splash-shell's screenshots. Driven over IPC.</_long>
+		<category>Desktop</category>
+	</plugin>
+</wayfire>

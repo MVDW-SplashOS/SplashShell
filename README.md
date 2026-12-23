@@ -335,6 +335,30 @@ extension; the code is new.
   status icons, and have the notifications here instead of next to the
   calendar. Kept in `~/.config/splash-shell/quick-settings`.
 
+## Screenshots and recordings
+
+As in GNOME (`src/screenshot.rs`, `src/capture.rs`, `src/recorder.rs`).
+
+| Keys | |
+|------|---|
+| `Print`, or the camera in the quick settings | holds the screen still and asks: an area (`S`), a monitor (`C`) or a window (`W`); a picture or a film (`V`), with the pointer (`P`); `Enter` or `Space` takes it, `Escape` does not |
+| `Shift+Print` | all monitors, right away |
+| `Alt+Print` | the window in use, by itself |
+| `Ctrl+Alt+Shift+R` | the same question for a film, and the end of one |
+
+- Pictures are PNGs in `Pictures/Screenshots` and on the clipboard.
+- Films are in `Videos/Screencasts`: VP8 in WebM, at most 30 pictures a
+  second, without sound; MPEG-4 in MP4 when ffmpeg has no libvpx. The red
+  button in the top bar shows how long it takes already and ends it.
+- Monitors and the clipboard go over wlr-screencopy and wlr-data-control. A
+  window comes from the `splash-capture` Wayfire plugin (`plugin/`), also
+  when others lie over it. A `~/.config/wayfire.ini` of your own needs
+  `splash-capture` in its `plugins` and the `[command]` lines; without the
+  plugin a window is cut out of the screen.
+
+The test `on_a_compositor` needs a wlroots compositor and changes its
+clipboard: run it on a headless one.
+
 ## Not there yet
 
 Bluetooth /
@@ -343,7 +367,7 @@ power-profile / airplane-mode / dark-style tiles, a lock screen (Wayfire
 `switcher` stands in), window titles / close buttons / app icons on the
 overview's window previews, dragging apps from the grid to the dash or to a
 workspace, the workspace switch following touchpad fingers in
-the overview, the screenshot UI, the end-session dialogs, multi-monitor top
-bars, keyboard navigation inside the overview, screenshots/portals for
-wlroots, a polkit agent. Flatpak apps use the runtime's libadwaita, so
+the overview, sound in recordings, the end-session dialogs, multi-monitor top
+bars, keyboard navigation inside the overview, the screenshot and screencast
+portals (apps that take or share the screen), a polkit agent. Flatpak apps use the runtime's libadwaita, so
 their sidebars are not frosted.

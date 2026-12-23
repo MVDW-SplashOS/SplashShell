@@ -58,6 +58,7 @@ pub struct QuickSettings {
     // Wi-Fi page
     wifi_list: gtk::ListBox,
     wifi_switch: gtk::Switch,
+    screenshot: gtk::Button,
     pw_revealer: gtk::Revealer,
     pw_title: gtk::Label,
     pw_entry: gtk::PasswordEntry,
@@ -129,6 +130,9 @@ impl QuickSettings {
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         header.append(&spacer);
+        let screenshot = icon_button("camera-photo-symbolic", "Take a Screenshot");
+        screenshot.add_css_class("circular");
+        header.append(&screenshot);
         for (icon, tooltip, action) in [
             ("emblem-system-symbolic", "Settings", "settings"),
             ("system-log-out-symbolic", "Log Out", "logout"),
@@ -303,6 +307,7 @@ impl QuickSettings {
             wifi_tile,
             wifi_list,
             wifi_switch,
+            screenshot,
             pw_revealer,
             pw_title,
             pw_entry,
@@ -564,6 +569,15 @@ impl QuickSettings {
             let nv = Volume { level, muted: false };
             q.show_volume(Some(nv), true);
             q.osd.show(system::volume_icon(Some(nv)), Some(level));
+        });
+    }
+
+    pub fn connect_screenshot(&self, f: impl Fn() + Clone + 'static) {
+        let popover = self.popover.clone();
+        self.screenshot.connect_clicked(move |_| {
+            popover.popdown();
+            // the menu itself is not what anybody wants a picture of
+            glib::timeout_add_local_once(std::time::Duration::from_millis(250), f.clone());
         });
     }
 
