@@ -1,0 +1,90 @@
+{
+  "api": 1,
+  "groups": [
+    {
+      "title": "Desktop Icons",
+      "settings": [
+        {
+          "key": "desktop-icons",
+          "type": "switch",
+          "title": "Show Icons on the Desktop",
+          "default": false
+        }
+      ]
+    },
+    {
+      "title": "Places",
+      "settings": [
+        {
+          "key": "desktop-this-pc",
+          "type": "switch",
+          "title": "This PC",
+          "default": true,
+          "enabled_when": { "desktop-icons": true }
+        },
+        {
+          "key": "desktop-home",
+          "type": "switch",
+          "title": "Home",
+          "default": true,
+          "enabled_when": { "desktop-icons": true }
+        },
+        {
+          "key": "desktop-documents",
+          "type": "switch",
+          "title": "Documents",
+          "default": true,
+          "enabled_when": { "desktop-icons": true }
+        },
+        {
+          "key": "desktop-downloads",
+          "type": "switch",
+          "title": "Downloads",
+          "default": false,
+          "enabled_when": { "desktop-icons": true }
+        },
+        {
+          "key": "desktop-music",
+          "type": "switch",
+          "title": "Music",
+          "default": false,
+          "enabled_when": { "desktop-icons": true }
+        },
+        {
+          "key": "desktop-pictures",
+          "type": "switch",
+          "title": "Pictures",
+          "default": false,
+          "enabled_when": { "desktop-icons": true }
+        },
+        {
+          "key": "desktop-videos",
+          "type": "switch",
+          "title": "Videos",
+          "default": false,
+          "enabled_when": { "desktop-icons": true }
+        },
+        {
+          "key": "desktop-trash",
+          "type": "switch",
+          "title": "Trash",
+          "default": true,
+          "enabled_when": { "desktop-icons": true }
+        }
+      ]
+    },
+    {
+      "title": "Drives",
+      "settings": [
+        {
+          "key": "desktop-drives",
+          "type": "switch",
+          "title": "Drives",
+          "subtitle": "USB sticks, memory cards and other disks, also when they are not open yet",
+          "default": true,
+          "enabled_when": { "desktop-icons": true }
+        }
+      ]
+    }
+  ]
+}

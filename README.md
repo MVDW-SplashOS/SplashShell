@@ -51,6 +51,18 @@ like GNOME. The same binary is also the login screen
   calendar's today's date, in the dash and the app grid. Any app can have
   one, animated if it likes, by shipping a script:
   `share/splashos/live/<desktop id>/main.rhai` (`src/iconscript.rs`).
+- **App folders** (`src/appgrid.rs`, `src/folders.rs`) - drop an app on
+  another in the app grid to put both in a folder, or use the app's menu;
+  drop one beside an open folder to take it out, press the folder's name to
+  change it, hold an app at the side of the screen to turn the page. Kept in
+  `~/.config/splash-shell/folders.json`.
+- **Desktop icons** (`src/desktopicons.rs`) - This PC, Home, Documents and
+  the other folders, drives and the trash, off until switched on in
+  Settings › Desktop. `data/settings/com.splashos.Shell.json` declares the
+  switches (installed in `share/splashos/settings`), Settings writes them to
+  `~/.config/splashos/settings/com.splashos.Shell.json`. A double click opens
+  one in the file manager; a drive is mounted first (`udisksctl`), its menu
+  unmounts it.
 - **Widgets** (`src/widgets.rs`) - the same script can draw widgets on the
   desktop: right-click the desktop, Add Widget. Scripts can show pictures
   (`src/pictures.rs`), what the system knows (`src/sources.rs`), have parts
@@ -217,7 +229,12 @@ day against a fake curl, nmcli/wpctl parsing, layout, app search, the boot
 picture):
 
     cargo test
-    env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -a cargo test scripted_icon -- --ignored   # needs a display
+    tests/gui.sh                    # and those that need a display, on a virtual one
+    COVERAGE=1 tests/gui.sh         # with line coverage (cargo-llvm-cov)
+
+`gui.sh` works with a real pointer (XTest, through python3 and libXtst) in
+the app grid, the overview and the desktop icons; it needs xvfb-run and
+dbus-run-session.
 
 The splash-displays plugin has a unit test (`meson test -C plugin/build`)
 and a test in the image's own Wayfire, headless, with virtual monitors:
@@ -317,7 +334,7 @@ power-profile / airplane-mode / dark-style tiles, a lock screen (Wayfire
 `session-lock`, `Super+L`), GNOME's Alt+Tab app switcher (Wayfire's
 `switcher` stands in), window titles / close buttons / app icons on the
 overview's window previews, dragging apps from the grid to the dash or to a
-workspace, app folders, the workspace switch following touchpad fingers in
+workspace, the workspace switch following touchpad fingers in
 the overview, the screenshot UI, the end-session dialogs, multi-monitor top
 bars, keyboard navigation inside the overview, screenshots/portals for
 wlroots, a polkit agent. Flatpak apps use the runtime's libadwaita, so

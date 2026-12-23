@@ -21,13 +21,20 @@ fn first_installed(ids: &[&str]) -> Option<gio::DesktopAppInfo> {
 /// per line, in ~/.config/splash-shell/favorites. Until the first change
 /// the defaults (FAVORITES) are used.
 fn favorites_file() -> std::path::PathBuf {
+    config_dir().join("favorites")
+}
+
+/// Where the shell keeps what the user arranged.
+pub fn config_dir() -> std::path::PathBuf {
+    user_config().join("splash-shell")
+}
+
+pub fn user_config() -> std::path::PathBuf {
     // XDG_CONFIG_HOME read here, not through GLib (which caches it)
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(gtk::glib::user_config_dir)
-        .join("splash-shell")
-        .join("favorites")
 }
 
 fn favorite_ids() -> Vec<String> {

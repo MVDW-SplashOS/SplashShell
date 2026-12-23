@@ -64,3 +64,24 @@ button.notification-close { min-width: 22px; min-height: 22px; }
 }
 .desktop-widget.held { opacity: 0.8; }
 button.widget-choice { padding: 8px; border-radius: 32px; }
+
+/* ---- folders in the app grid --------------------------------------------- */
+
+.app-tile.held { opacity: 0.35; }
+.app-tile:drop(active) { background-color: alpha(white, 0.16); box-shadow: none; }
+.folder-icon { border-radius: 24px; padding: 10px; background-color: alpha(white, 0.14); }
+.around-folder:drop(active) { box-shadow: none; }
+.folder-card { padding: 18px; color: white; }
+.folder-name { font-size: 15pt; font-weight: 700; }
+
+/* ---- desktop icons ------------------------------------------------------- */
+
+.desktop-icon {
+  padding: 6px;
+  border-radius: 18px;
+  color: white;
+  text-shadow: 0 1px 3px alpha(black, 0.8);
+  transition: background-color 100ms ease;
+}
+.desktop-icon:hover { background-color: alpha(white, 0.14); }
+.desktop-icon:active { background-color: alpha(white, 0.24); }

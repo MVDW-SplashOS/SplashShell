@@ -19,12 +19,17 @@
 //! --update-wallpaper` (the image-of-the-day timer).
 
 mod adwx;
+mod appgrid;
 mod apps;
 mod background;
 #[cfg(feature = "coverage")]
 mod coverage;
+mod desktopicons;
+mod folders;
 mod framed;
 mod greeter;
+#[cfg(test)]
+mod hands;
 mod iconscript;
 mod layout;
 mod liveicon;
@@ -74,6 +79,7 @@ struct Shell {
     notes: Rc<notify::Notifications>,
     backgrounds: Rc<background::Backgrounds>,
     widgets: Rc<widgets::Widgets>,
+    icons: Rc<desktopicons::DesktopIcons>,
     primary: RefCell<gdk::Monitor>,
     /// monitors whose resizing we follow
     watched: RefCell<Vec<glib::WeakRef<gdk::Monitor>>>,
@@ -94,6 +100,7 @@ impl Shell {
         let g = primary.geometry();
         if let Some(over) = self.backgrounds.over(&primary) {
             self.widgets.attach(&over, g.width(), g.height());
+            self.icons.attach(&over, g.height());
         }
         if self.overview.uses_plugin() {
             wayfire::overview::set_layout(g.width(), g.height());
@@ -310,6 +317,7 @@ fn start(app: &adw::Application) {
         notes,
         backgrounds: backgrounds.clone(),
         widgets: widgets::Widgets::new(app),
+        icons: desktopicons::DesktopIcons::new(),
         primary: RefCell::new(primary),
         watched: RefCell::default(),
     });
@@ -350,11 +358,12 @@ fn start(app: &adw::Application) {
             if let Some(a) = anim.borrow_mut().take() {
                 a.skip();
             }
-            let (w, p, widgets) = (wall.clone(), progress.clone(), shell.widgets.clone());
+            let (w, p, widgets, icons) = (wall.clone(), progress.clone(), shell.widgets.clone(), shell.icons.clone());
             let target = adw::CallbackAnimationTarget::new(move |v| {
                 p.set(v);
                 w.set_overview(v);
                 widgets.set_opacity(1.0 - v.clamp(0.0, 1.0));
+                icons.set_opacity(1.0 - v.clamp(0.0, 1.0));
             });
             let a = adw::TimedAnimation::new(&wall, progress.get(), if open { 1.0 } else { 0.0 }, 280, target);
             a.set_easing(adw::Easing::EaseOutCubic);

@@ -16,11 +16,13 @@
 //!
 //! The app grid is GNOME's: pages of 96px icons (rows x columns picked for
 //! the screen's shape) with page dots, scrolled sideways, on the frosted
-//! (blurred wallpaper) backdrop. Dash and grid icons have GNOME's menu on
+//! (blurred wallpaper) backdrop, with folders (appgrid.rs). Dash and grid icons have GNOME's menu on
 //! right-click (New Window, Pin to Dash / Unpin, Quit); a middle-click opens
 //! a new window. Sizes come from crate::layout (GNOME 47's numbers).
 
+use crate::appgrid::{AppGrid, Hooks};
 use crate::apps;
+use crate::folders;
 use crate::layout;
 use crate::{iconscript, liveicon, sources, widgets};
 use crate::motion::{ease_out_back, ease_out_cubic, Motion};
@@ -72,7 +74,7 @@ pub struct Overview {
     results: gtk::FlowBox,
     /// the app grid is filled (again) when it is next shown
     grid_stale: Cell<bool>,
-    pages: adw::Carousel,
+    grid: Rc<AppGrid>,
     /// the screen's height (dash icon size, margins)
     screen: Cell<(i32, i32)>,
     /// keeps telling us about installed / removed apps
@@ -123,17 +125,7 @@ impl Overview {
         // ---- pages ------------------------------------------------------
         let windows_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
-        // GNOME's app grid: pages side by side, dots below
-        let pages = adw::Carousel::builder()
-            .allow_scroll_wheel(true)
-            .allow_mouse_drag(true)
-            .vexpand(true)
-            .hexpand(true)
-            .build();
-        let dots = adw::CarouselIndicatorDots::builder().carousel(&pages).halign(gtk::Align::Center).build();
-        let grid_page = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        grid_page.append(&pages);
-        grid_page.append(&dots);
+        let grid = AppGrid::new(folders::path());
 
         let results = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -156,7 +148,7 @@ impl Overview {
             .vexpand(true)
             .build();
         stack.add_named(&windows_page, Some("windows"));
-        stack.add_named(&grid_page, Some("apps"));
+        stack.add_named(&grid.widget, Some("apps"));
         stack.add_named(&results_scroll, Some("search"));
 
         // ---- dash --------------------------------------------------------
@@ -217,7 +209,7 @@ impl Overview {
             peek_right: peek_right.clone(),
             results,
             grid_stale: Cell::new(true),
-            pages,
+            grid,
             screen: Cell::new((monitor.geometry().width(), monitor.geometry().height())),
             _app_monitor: gio::AppInfoMonitor::get(),
             layout_queued: Cell::new(false),
@@ -232,6 +224,25 @@ impl Overview {
             on_workspaces: RefCell::default(),
         });
 
+        {
+            let (tile, menu, closing, search) = (Rc::downgrade(&this), Rc::downgrade(&this), Rc::downgrade(&this), search.clone());
+            this.grid.set_hooks(Hooks {
+                tile: Box::new(move |app| tile.upgrade().map(|this| this.app_tile(app)).unwrap_or_default()),
+                menu: Box::new(move |at, items, actions| {
+                    if let Some(this) = menu.upgrade() {
+                        this.show_menu(at, items, actions);
+                    }
+                }),
+                closing: Box::new(move || {
+                    if let Some(this) = closing.upgrade() {
+                        this.close_app_menu();
+                    }
+                }),
+                search: Box::new(move || {
+                    search.grab_focus();
+                }),
+            });
+        }
         {
             let this = this.clone();
             peek_left.connect_clicked(move |_| this.switch_workspace_by(-1));
@@ -268,6 +279,10 @@ impl Overview {
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
             keys.connect_key_pressed(move |_, key, _, _| {
                 if key == gdk::Key::Escape {
+                    // an open folder, or its name being typed
+                    if this.page.get() == Page::Apps && this.grid.escape() {
+                        return glib::Propagation::Stop;
+                    }
                     match this.page.get() {
                         Page::Windows => this.close(true),
                         _ => {
@@ -469,6 +484,7 @@ impl Overview {
             return;
         }
         self.open.set(false);
+        self.grid.close();
         self.window.set_visible(false);
         if end_scale && self.scale_active.get() {
             self.scale_active.set(false);
@@ -511,6 +527,7 @@ impl Overview {
         if page == Page::Apps {
             self.build_grid();
         }
+        self.grid.close();
         self.page.set(page);
         self.stack.set_visible_child_name(match page {
             Page::Windows => "windows",
@@ -894,6 +911,9 @@ impl Overview {
                 add(what, &widgets::permission(label, allowed), Box::new(move || sources::set_allowed(&id, what, !allowed)));
             }
         }
+        if widget.has_css_class("app-tile") {
+            self.grid.extend_menu(app, &menu, &actions);
+        }
         if !running.is_empty() {
             let ids = running.to_vec();
             let quit = gio::Menu::new();
@@ -903,9 +923,13 @@ impl Overview {
             actions.add_action(&action);
             menu.append_section(None, &quit);
         }
-        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        self.show_menu(widget, &menu, &actions);
+    }
+
+    fn show_menu(self: &Rc<Self>, widget: &gtk::Widget, menu: &gio::Menu, actions: &gio::SimpleActionGroup) {
+        let popover = gtk::PopoverMenu::from_model(Some(menu));
         popover.add_css_class("dash-menu");
-        popover.insert_action_group("app", Some(&actions));
+        popover.insert_action_group("app", Some(actions));
         self.close_app_menu();
         popover.set_parent(widget);
         popover.set_position(gtk::PositionType::Top);
@@ -976,33 +1000,8 @@ impl Overview {
         if !self.grid_stale.replace(false) {
             return;
         }
-        self.close_app_menu();
-        while self.pages.n_pages() > 0 {
-            self.pages.remove(&self.pages.nth_page(0));
-        }
-        let apps = apps::all();
         let (w, h) = self.screen.get();
-        let (rows, cols) = layout::grid_mode(layout::grid_area(w, h));
-        let per_page = (rows * cols) as usize;
-        for chunk in apps.chunks(per_page.max(1)) {
-            let grid = gtk::Grid::builder()
-                .row_homogeneous(true)
-                .column_homogeneous(true)
-                .hexpand(true)
-                .vexpand(true)
-                .build();
-            grid.add_css_class("app-grid");
-            for i in 0..per_page {
-                let (col, row) = ((i as u32 % cols) as i32, (i as u32 / cols) as i32);
-                // empty cells keep the last page's tiles where the others are
-                let cell: gtk::Widget = match chunk.get(i) {
-                    Some(app) => self.app_tile(app).upcast(),
-                    None => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
-                };
-                grid.attach(&cell, col, row, 1, 1);
-            }
-            self.pages.append(&grid);
-        }
+        self.grid.fill(apps::all(), layout::grid_mode(layout::grid_area(w, h)));
     }
 
     fn show_results(self: &Rc<Self>, query: &str) {
@@ -1090,4 +1089,84 @@ struct DashKey {
 
 fn app_key(app: &gio::AppInfo) -> String {
     app.id().map(|s| s.to_string()).unwrap_or_else(|| app.name().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hands::*;
+
+    /// The overview as an ordinary window, without Wayfire: folders and
+    /// their menus in it.
+    ///
+    ///     tests/gui.sh
+    #[test]
+    #[ignore = "needs a display"]
+    fn folders_in_the_overview() {
+        let home = std::env::temp_dir().join(format!("splash-overview-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("applications")).unwrap();
+        for name in ["Chess", "Go", "Mail"] {
+            let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\nIcon=application-x-executable\nCategories=Game;\n");
+            std::fs::write(home.join(format!("applications/org.x.{name}.desktop")), text).unwrap();
+        }
+        std::env::set_var("XDG_DATA_HOME", &home);
+        std::env::set_var("XDG_DATA_DIRS", home.join("none"));
+        std::env::set_var("XDG_CONFIG_HOME", home.join("config"));
+        std::env::remove_var("WAYFIRE_SOCKET");
+        gtk::init().unwrap();
+        // its style
+        window(&gtk::Label::new(None)).destroy();
+        let app = adw::Application::new(Some("org.splashos.Test"), gio::ApplicationFlags::NON_UNIQUE);
+        app.register(gio::Cancellable::NONE).unwrap();
+        let monitor = gdk::Display::default().unwrap().monitors().item(0).and_downcast::<gdk::Monitor>().unwrap();
+        let ov = Overview::new(&app, &monitor);
+        ov.window.set_default_size(1280, 800);
+        ov.window.set_decorated(false);
+        ov.open_page(Page::Apps);
+        settle(500);
+        hands(&["manage".into()]);
+        let tile = |name: &str| with_text::<gtk::Button>(&ov.window, name);
+        let menu = || ov.app_menu.borrow().clone();
+        let pick = |tile: &gtk::Button, action: &str| {
+            click(tile, 3);
+            until("a menu", || menu().is_some_and(|m| m.is_visible()));
+            let menu = menu().unwrap();
+            menu.popdown();
+            menu.activate_action(action, None).unwrap();
+            settle(300);
+        };
+
+        // an app in a new folder, from its menu; the name is typed at once
+        pick(&tile("Mail").unwrap(), "app.new-folder");
+        assert!(tile("Mail").is_some() && tile("Games").is_some());
+        assert!(!ov.search.has_focus() && ov.search.delegate().is_some_and(|d| !d.has_focus()));
+        // Escape: the name stays, then the folder closes, then the page
+        key("Escape");
+        key("Escape");
+        assert!(tile("Mail").is_none() && ov.page.get() == Page::Apps);
+        until("typing searches", || ov.search.delegate().is_some_and(|d| d.has_focus()));
+        // the menu of the folder
+        pick(&tile("Games").unwrap(), "app.open");
+        shot(ov.window.upcast_ref(), "overview-folder");
+        // Search finds what is in one
+        ov.search.set_text("mail");
+        until("the results", || ov.page.get() == Page::Search && tile("Mail").is_some());
+        until("only those", || tile("Chess").is_none());
+        key("Escape");
+        assert!(ov.page.get() == Page::Windows);
+        ov.toggle_apps();
+        settle(400);
+        assert!(tile("Mail").is_none() && tile("Games").is_some());
+        // closed with a folder open: the next time it is closed
+        click(&tile("Games").unwrap(), 1);
+        assert!(tile("Mail").is_some());
+        ov.close(true);
+        ov.open_page(Page::Apps);
+        settle(400);
+        assert!(tile("Mail").is_none());
+        // back to the grid
+        pick(&tile("Games").unwrap(), "app.dissolve");
+        assert!(tile("Mail").is_some() && tile("Games").is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
 }

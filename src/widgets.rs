@@ -354,6 +354,8 @@ impl Widgets {
         } else {
             menu.append(Some("Add Widget…"), Some("widget.add"));
             add("add", Box::new(|this| this.choose()));
+            menu.append(Some("Desktop Settings…"), Some("widget.settings"));
+            add("settings", Box::new(|_| crate::desktopicons::settings()));
         }
         let popover = gtk::PopoverMenu::from_model(Some(&menu));
         popover.insert_action_group("widget", Some(&actions));
