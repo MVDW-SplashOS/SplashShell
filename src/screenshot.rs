@@ -1,12 +1,14 @@
 //! Screenshots and screen recordings, as in GNOME. Print holds the screen
 //! still and asks what to take: an area, a monitor or a window (S, C, W);
-//! V switches between picture and film, P shows the pointer, Enter or Space
-//! takes it, Escape does not. Shift+Print takes everything at once,
+//! V switches between picture and film, P shows the pointer, A records what
+//! the computer plays and M the microphone; Enter or Space takes it, Escape
+//! does not. Shift+Print takes everything at once,
 //! Alt+Print the window in use. Pictures go to Pictures/Screenshots and the
 //! clipboard, films to Videos/Screencasts (src/recorder.rs).
 
 use crate::capture::{self, Camera, Frame, Region};
-use crate::recorder::{Recorder, What};
+use crate::recorder::{Film, Recorder, What};
+use crate::soundtrack::Sound;
 use crate::wayfire;
 use adw::prelude::*;
 use gtk::subclass::prelude::*;
@@ -640,6 +642,8 @@ struct Session {
     film: gtk::ToggleButton,
     photo: gtk::ToggleButton,
     pointer: gtk::ToggleButton,
+    computer: gtk::ToggleButton,
+    microphone: gtk::ToggleButton,
     take: gtk::Button,
     thumbs: Cell<bool>,
 }
@@ -647,6 +651,10 @@ struct Session {
 impl Session {
     fn mode(&self) -> Mode {
         self.modes.iter().find(|m| m.1.is_active()).map_or(Mode::Area, |m| m.0)
+    }
+
+    fn sound(&self) -> Sound {
+        Sound { computer: self.computer.is_active(), microphone: self.microphone.is_active() }
     }
 
     fn close(&self) {
@@ -664,6 +672,7 @@ pub struct Screenshots {
     mode: Cell<Mode>,
     area: RefCell<Option<(String, Area)>>,
     show_pointer: Cell<bool>,
+    sound: Cell<Sound>,
     monitors: Box<dyn Fn() -> Vec<gdk::Monitor>>,
     me: Weak<Screenshots>,
 }
@@ -698,6 +707,8 @@ impl Screenshots {
             mode: Cell::default(),
             area: RefCell::default(),
             show_pointer: Cell::default(),
+            // the microphone only when it is asked for
+            sound: Cell::new(Sound { computer: true, microphone: false }),
             monitors: Box::new(monitors),
             me: me.clone(),
         })
@@ -791,11 +802,16 @@ impl Screenshots {
         which.append(&video);
         let take = gtk::Button::builder().css_classes(["capture-take"]).child(&gtk::Box::builder().css_classes(["core"]).build()).valign(gtk::Align::Center).halign(gtk::Align::Center).build();
         let pointer = round("input-mouse-symbolic", "Show Pointer (P)");
-        pointer.set_halign(gtk::Align::End);
+        let computer = round("audio-volume-high-symbolic", "Record Computer Sound (A)");
+        let microphone = round("audio-input-microphone-symbolic", "Record Microphone (M)");
+        let with = gtk::Box::builder().spacing(4).halign(gtk::Align::End).build();
+        for b in [&computer, &microphone, &pointer] {
+            with.append(b);
+        }
         let below = gtk::CenterBox::new();
         below.set_start_widget(Some(&which));
         below.set_center_widget(Some(&take));
-        below.set_end_widget(Some(&pointer));
+        below.set_end_widget(Some(&with));
         let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).css_classes(["capture-panel"]).build();
         panel.append(&kinds);
         panel.append(&below);
@@ -803,7 +819,7 @@ impl Screenshots {
         let around = gtk::Overlay::builder().child(&panel).halign(gtk::Align::Center).valign(gtk::Align::End).margin_bottom(48).build();
         around.add_overlay(&close);
 
-        let s = Rc::new(Session { shots, layers: layers.clone(), modes, film: video, photo, pointer, take: take.clone(), thumbs: Cell::new(false) });
+        let s = Rc::new(Session { shots, layers: layers.clone(), modes, film: video, photo, pointer, computer, microphone, take: take.clone(), thumbs: Cell::new(false) });
 
         // ---- as it was the last time
         let old = self.area.borrow().clone();
@@ -845,6 +861,8 @@ impl Screenshots {
         }
         if film { &s.film } else { &s.photo }.set_active(true);
         s.pointer.set_active(self.show_pointer.get());
+        s.computer.set_active(self.sound.get().computer);
+        s.microphone.set_active(self.sound.get().microphone);
 
         // ---- what the buttons and keys do
         for (_, b) in &s.modes {
@@ -855,7 +873,7 @@ impl Screenshots {
                 }
             });
         }
-        for b in [&s.film, &s.pointer] {
+        for b in [&s.film, &s.pointer, &s.computer, &s.microphone] {
             let (me, weak) = (self.me.clone(), Rc::downgrade(&s));
             b.connect_toggled(move |_| {
                 if let (Some(me), Some(s)) = (me.upgrade(), weak.upgrade()) {
@@ -919,6 +937,9 @@ impl Screenshots {
         self.mode.set(mode);
         self.show_pointer.set(s.pointer.is_active());
         s.pointer.set_sensitive(mode != Mode::Window);
+        self.sound.set(s.sound());
+        s.computer.set_visible(film);
+        s.microphone.set_visible(film);
         if film {
             s.take.add_css_class("film");
         } else {
@@ -964,6 +985,8 @@ impl Screenshots {
             K::w => choose(Mode::Window),
             K::v => if s.film.is_active() { &s.photo } else { &s.film }.set_active(true),
             K::p => s.pointer.set_active(!s.pointer.is_active()),
+            K::a if s.film.is_active() => s.computer.set_active(!s.computer.is_active()),
+            K::m if s.film.is_active() => s.microphone.set_active(!s.microphone.is_active()),
             _ => return false,
         }
         true
@@ -1002,7 +1025,7 @@ impl Screenshots {
         // no window is chosen: the question stays
         let Some((shot, stage, area, window)) = found else { return };
         if film {
-            let what = What { monitor: shot.name.clone(), region: (s.mode() == Mode::Area).then(|| area.region()), pointer: s.pointer.is_active() };
+            let what = What { monitor: shot.name.clone(), region: (s.mode() == Mode::Area).then(|| area.region()), pointer: s.pointer.is_active(), sound: s.sound() };
             self.dismiss();
             self.record(what);
             return;
@@ -1032,7 +1055,13 @@ impl Screenshots {
             recorder.start(what, base, move |r| {
                 let Some(me) = me.upgrade() else { return };
                 match r {
-                    Ok(p) => me.say("Screencast Recorded", "Click here to view the video.", Some((&p, false))),
+                    Ok(Film { path, silent }) => {
+                        let mut body = String::from("Click here to view the video.");
+                        if !silent.is_empty() {
+                            body += &format!(" There was no sound from {}.", silent.join(" and "));
+                        }
+                        me.say("Screencast Recorded", &body, Some((&path, false)));
+                    }
                     Err(e) => me.failed("The Recording Failed", &e),
                 }
             });

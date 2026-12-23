@@ -51,6 +51,7 @@ mod quicksettings;
 mod recorder;
 mod renderer;
 mod screenshot;
+mod soundtrack;
 mod sources;
 mod system;
 mod topbar;

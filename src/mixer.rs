@@ -79,7 +79,7 @@ pub fn recording(done: impl FnOnce(bool) + 'static) {
 }
 
 fn is_recording(json: &str) -> bool {
-    list(json).iter().any(|s| !matches!(text(&s["properties"], "application.id"), "org.PulseAudio.pavucontrol" | "org.gnome.VolumeControl") && text(&s["properties"], "media.name") != "Peak detect" && text(&s["properties"], "stream.monitor") != "true")
+    list(json).iter().any(|s| !matches!(text(&s["properties"], "application.id"), "org.PulseAudio.pavucontrol" | "org.gnome.VolumeControl" | crate::soundtrack::COMPUTER_ID) && text(&s["properties"], "media.name") != "Peak detect" && text(&s["properties"], "stream.monitor") != "true")
 }
 
 struct Row {
@@ -298,5 +298,6 @@ mod tests {
         assert!(!is_recording("[]"));
         assert!(is_recording(r#"[{"properties":{"application.name":"Meet"}}]"#));
         assert!(!is_recording(r#"[{"properties":{"media.name":"Peak detect"}}]"#));
+        assert!(!is_recording(&format!(r#"[{{"properties":{{"application.id":"{}"}}}}]"#, crate::soundtrack::COMPUTER_ID)));
     }
 }
