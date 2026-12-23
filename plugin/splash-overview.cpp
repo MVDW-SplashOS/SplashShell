@@ -264,6 +264,25 @@ class card_stream_node_t : public wf::scene::node_t
             return {(self->ws.x - cws.x) * g.width, (self->ws.y - cws.y) * g.height};
         }
 
+        /* What is in `layer` on this output, front to back. Windows that are
+         * always on top have a node of their own beside the output's
+         * (wm-actions): without it they were missing from the cards. */
+        static std::vector<wf::scene::node_ptr> children_on(wf::output_t *output, wf::scene::layer layer)
+        {
+            std::vector<wf::scene::node_ptr> result;
+            for (auto& node : wf::get_core().scene()->layers[(int)layer]->get_children())
+            {
+                auto part = std::dynamic_pointer_cast<wf::scene::output_node_t>(node);
+                if (part && (part->get_output() == output) && part->is_enabled())
+                {
+                    auto children = part->get_children();
+                    result.insert(result.end(), children.begin(), children.end());
+                }
+            }
+
+            return result;
+        }
+
       public:
         instance_t(card_stream_node_t *self, wf::scene::damage_callback push_damage)
         {
@@ -280,13 +299,7 @@ class card_stream_node_t : public wf::scene::node_t
             for (auto layer : {wf::scene::layer::WORKSPACE, wf::scene::layer::BOTTOM,
                 wf::scene::layer::BACKGROUND})
             {
-                auto onode = self->output->node_for_layer(layer);
-                if (!onode || !onode->is_enabled())
-                {
-                    continue;
-                }
-
-                for (auto& ch : onode->get_children())
+                for (auto& ch : children_on(self->output, layer))
                 {
                     if (!ch->is_enabled())
                     {
@@ -1040,7 +1053,8 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         std::vector<wayfire_toplevel_view> result;
         for (auto& v : output->wset()->get_views(wf::WSET_MAPPED_ONLY | wf::WSET_EXCLUDE_MINIMIZED))
         {
-            if ((v->role == wf::VIEW_ROLE_TOPLEVEL) && !v->sticky &&
+            // one on all workspaces is always on the current one
+            if ((v->role == wf::VIEW_ROLE_TOPLEVEL) &&
                 (output->wset()->get_view_main_workspace(v).x == ws))
             {
                 result.push_back(v);

@@ -93,6 +93,12 @@ like GNOME. The same binary is also the login screen
   `Super+V` the notifications and the calendar, `Super+S` the quick settings, `Alt+F2` the
   search; dragging a window to the top / side edge maximizes / tiles it;
   `Super+Up/Down/Left/Right` maximize, restore, tile.
+- **Window buttons** (`src/windows.rs`) - minimize, maximize and close. A
+  click on maximize opens a menu: fill, halves, quarters and center, full
+  screen, always on top, on all workspaces, another workspace or monitor.
+  Settings › Desktop has which buttons there are and whether maximize opens
+  the menu or fills the screen. A double click on the title bar always fills.
+  Minimized windows come back with `Alt+Tab` or their icon in the dash.
 - **Workspaces** - dynamic like GNOME's (the used ones plus one empty one,
   kept by the plugin). `Super+Page Up/Down`
   or `Ctrl+Alt+Left/Right` switch, in the overview too, with `Shift` the
@@ -152,6 +158,16 @@ The setup is kept per set of monitors in
 seconds: it is taken back unless `/confirm` follows), `/revert`,
 `/set-natural-pointer`. A `~/.config/wayfire.ini` of your own needs
 `splash-displays` in its `plugins`.
+
+## splash-windows (Wayfire plugin, `plugin/`)
+
+Apps draw their own buttons and only ask to be maximized. This plugin takes
+the place of Wayfire's window manager object; when such a request follows a
+click on that window (not a double click, a drag or a shortcut) it tells the
+shell, which opens its menu there. So it works in every app, Flatpaks too.
+While no shell listens (`splash-windows/watch`) the button maximizes.
+`splash-windows/do {id, action}` does what was picked. A `~/.config/wayfire.ini`
+of your own needs `splash-windows` in its `plugins`.
 
 Every surface is a GTK4 window on wlr-layer-shell (gtk4-layer-shell). The
 shell talks to Wayfire over its IPC socket (`ipc` + `ipc-rules` plugins):

@@ -27,18 +27,18 @@ const MARGIN: i32 = 16;
 
 // ---- settings -------------------------------------------------------------
 
-fn settings_path() -> PathBuf {
+pub fn settings_path() -> PathBuf {
     apps::user_config().join(format!("splashos/settings/{}.json", crate::APP_ID))
 }
 
-/// The switches that are on.
+/// The desktop's switches that are on.
 fn switched_on(file: &Path) -> Vec<String> {
     let json = |s: &str| serde_json::from_str::<Value>(s).unwrap_or_default();
     let set = json(&std::fs::read_to_string(file).unwrap_or_default());
     let declared = json(DECLARED);
     let all = declared["groups"].as_array().into_iter().flatten().flat_map(|g| g["settings"].as_array().into_iter().flatten());
     let on = |s: &&Value| s["key"].as_str().and_then(|k| set[k].as_bool()).or(s["default"].as_bool()) == Some(true);
-    all.filter(on).filter_map(|s| s["key"].as_str().map(String::from)).collect()
+    all.filter(on).filter_map(|s| s["key"].as_str().filter(|k| k.starts_with("desktop-")).map(String::from)).collect()
 }
 
 // ---- what there is ----------------------------------------------------------

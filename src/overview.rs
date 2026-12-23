@@ -771,7 +771,10 @@ impl Overview {
         }
 
         let running = |app: &gio::AppInfo| -> Vec<u64> {
-            views.iter().filter(|v| apps::matches(app, &v.app_id)).map(|v| v.id).collect()
+            let mut own: Vec<_> = views.iter().filter(|v| apps::matches(app, &v.app_id)).collect();
+            // a minimized window first: the others can be picked in the overview
+            own.sort_by_key(|v| !v.minimized);
+            own.iter().map(|v| v.id).collect()
         };
         let key = DashKey {
             favorites: favorites.iter().map(|a| (app_key(a), running(a))).collect(),

@@ -10,7 +10,8 @@ window.topbar-window,
 window.overview-window,
 window.osd-window,
 window.notification-window,
-window.capture-window { background: none; }
+window.capture-window,
+window.window-menu-window { background: none; }
 
 
 /* ---- overview ---------------------------------------------------------- */
@@ -177,3 +178,16 @@ button.widget-choice { padding: 8px; border-radius: 32px; }
 .capture-flash { background-color: white; }
 button.screen-recording, button.screen-recording:hover { background-color: #c01c28; color: white; }
 button.screen-recording:hover { background-color: #e01b24; }
+
+/* ---- the menu of the maximize button -------------------------------------- */
+
+.window-menu { padding: 8px; border-radius: 18px; color: white; animation: window-menu 120ms ease-out; }
+@keyframes window-menu { from { opacity: 0; transform: translateY(-6px); } }
+.window-menu .tile { min-width: 28px; min-height: 20px; padding: 8px; border-radius: 10px; }
+.window-menu .row { min-height: 24px; padding: 5px 10px; border-radius: 10px; font-weight: normal; }
+.window-menu .tile, .window-menu .row { color: white; background: none; box-shadow: none; }
+.window-menu .tile:hover, .window-menu .row:hover { background-color: alpha(white, 0.10); }
+.window-menu .tile:active, .window-menu .row:active { background-color: alpha(white, 0.18); }
+.window-menu .tile.current { background-color: alpha(white, 0.20); }
+.window-menu .keys { opacity: 0.55; font-size: 9pt; }
+.window-menu separator { margin: 6px 8px; background-color: alpha(white, 0.15); }

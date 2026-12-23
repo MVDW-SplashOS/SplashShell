@@ -2,6 +2,36 @@
   "api": 1,
   "groups": [
     {
+      "title": "Window Buttons",
+      "description": "Every window has a button to close it.",
+      "settings": [
+        {
+          "key": "window-minimize",
+          "type": "switch",
+          "title": "Minimize",
+          "default": true
+        },
+        {
+          "key": "window-maximize",
+          "type": "switch",
+          "title": "Maximize",
+          "default": true
+        },
+        {
+          "key": "window-maximize-click",
+          "type": "choice",
+          "title": "The Maximize Button",
+          "subtitle": "A double click on the title bar always fills the screen",
+          "choices": [
+            { "value": "menu", "title": "Opens a Menu" },
+            { "value": "fill", "title": "Fills the Screen" }
+          ],
+          "default": "menu",
+          "enabled_when": { "window-maximize": true }
+        }
+      ]
+    },
+    {
       "title": "Desktop Icons",
       "settings": [
         {

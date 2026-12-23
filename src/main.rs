@@ -58,6 +58,7 @@ mod tray;
 mod wallpaper;
 mod wayfire;
 mod widgets;
+mod windows;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -308,6 +309,7 @@ fn start(app: &adw::Application) {
 
     effects::follow();
     input::follow();
+    windows::follow();
 
     let intro = std::env::var("SPLASH_SHELL_INTRO").is_ok_and(|v| v == "1");
     // apps started from the shell must not inherit it
@@ -454,6 +456,7 @@ fn start(app: &adw::Application) {
             ],
             move |event| {
                 ov.on_event(&event);
+                windows::on_event(&event);
                 let name = event["event"].as_str().unwrap_or_default();
                 if matches!(name, "view-mapped" | "view-unmapped" | "view-tiled" | "view-fullscreen" | "view-minimized" | "wset-workspace-changed" | "view-workspace-changed") {
                     if let Some(shell) = weak.upgrade() {

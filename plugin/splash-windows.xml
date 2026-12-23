@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<wayfire>
+	<plugin name="splash-windows">
+		<_short>SplashOS Windows</_short>
+		<_long>The menu of the maximize button: tells splash-shell when it is clicked, and does what was picked. Driven over IPC.</_long>
+		<category>Desktop</category>
+	</plugin>
+</wayfire>

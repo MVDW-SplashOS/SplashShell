@@ -1,0 +1,353 @@
+/*
+ * splash-windows: a menu on the maximize button of every app.
+ *
+ * An app draws its own buttons and only asks the compositor to be maximized.
+ * When that comes from a click on the app's window, splash-shell is asked to
+ * open its menu instead. All else maximizes as always: a double click on the
+ * title bar, Super+Up, a window dragged to the top edge, and everything while
+ * no shell listens, so the button never does nothing.
+ *
+ * IPC:
+ *   splash-windows/watch            this connection gets {"event":
+ *                                   "splash-windows-menu", ...} from now on
+ *   splash-windows/do {id, action}  "slot" (with "slot": 0-9, as the grid
+ *                                   plugin: 5 fills, 0 restores), "center",
+ *                                   "fullscreen", "above", "sticky",
+ *                                   "workspace" (with "by"), "output" (with
+ *                                   "name")
+ */
+#include <wayfire/core.hpp>
+#include <wayfire/output.hpp>
+#include <wayfire/output-layout.hpp>
+#include <wayfire/plugin.hpp>
+#include <wayfire/signal-definitions.hpp>
+#include <wayfire/toplevel-view.hpp>
+#include <wayfire/util.hpp>
+#include <wayfire/view-helpers.hpp>
+#include <wayfire/window-manager.hpp>
+#include <wayfire/workarea.hpp>
+#include <wayfire/workspace-set.hpp>
+#include <wayfire/plugins/grid.hpp>
+#include <wayfire/plugins/wm-actions-signals.hpp>
+#include <wayfire/plugins/common/shared-core-data.hpp>
+#include <wayfire/plugins/ipc/ipc-helpers.hpp>
+#include <wayfire/plugins/ipc/ipc-method-repository.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <vector>
+#include <linux/input-event-codes.h>
+#include <wayfire/nonstd/wlroots-full.hpp>
+
+// wlr_xdg_shell.h needs headers that wayland-scanner makes; these two do not
+extern "C"
+{
+struct wlr_xdg_surface;
+struct wlr_xdg_surface *wlr_xdg_surface_try_from_wlr_surface(struct wlr_surface *surface);
+uint32_t wlr_xdg_surface_schedule_configure(struct wlr_xdg_surface *surface);
+}
+
+namespace splash
+{
+/** An app answers a click in this time, or it was not the click. */
+static constexpr int64_t ANSWER_MS = 500;
+/** GTK's gtk-double-click-time and -distance, with some room. */
+static constexpr int64_t DOUBLE_MS = 500;
+static constexpr double NEAR = 8;
+
+/** Wayfire's own window manager, which asks first. */
+class window_manager_t : public wf::window_manager_t
+{
+  public:
+    /** Whether the menu opens instead. */
+    std::function<bool(wayfire_toplevel_view)> asks;
+
+    void tile_request(wayfire_toplevel_view view, uint32_t edges, std::optional<wf::point_t> ws) override
+    {
+        const bool button = !ws && ((edges == 0) || (edges == wf::TILED_EDGES_ALL));
+        if (!button || !asks(view))
+        {
+            wf::window_manager_t::tile_request(view, edges, ws);
+        }
+    }
+};
+
+class splash_windows_t : public wf::plugin_interface_t
+{
+    wf::shared_data::ref_ptr_t<wf::ipc::method_repository_t> ipc_repo;
+    std::vector<wf::ipc::client_interface_t*> watchers;
+
+    /** The last press, and whether it became a click. */
+    struct
+    {
+        uint32_t view = 0;
+        wf::pointf_t at = {0, 0};
+        int64_t pressed = 0, released = 0;
+        bool twice = false, clicked = false;
+    } last;
+
+    void press(wayfire_view view, wf::pointf_t at)
+    {
+        const auto now = wf::get_current_time();
+        const uint32_t id = view ? view->get_id() : 0;
+        last.twice   = (id == last.view) && (now - last.pressed < DOUBLE_MS) && near(at);
+        last.view    = id;
+        last.at      = at;
+        last.pressed = now;
+        last.clicked = false;
+    }
+
+    void release(wf::pointf_t at)
+    {
+        last.released = wf::get_current_time();
+        // moved: a window dragged to the edge, or a changed mind
+        last.clicked = last.view && !last.twice && near(at);
+    }
+
+    bool near(wf::pointf_t at) const
+    {
+        return std::hypot(at.x - last.at.x, at.y - last.at.y) <= NEAR;
+    }
+
+    wf::signal::connection_t<wf::input_event_signal<wlr_pointer_button_event>> on_button =
+        [=] (wf::input_event_signal<wlr_pointer_button_event> *ev)
+    {
+        const auto at = wf::get_core().get_cursor_position();
+        if (ev->event->button != BTN_LEFT)
+        {
+            last.clicked = false;
+        } else if (ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED)
+        {
+            press(wf::get_core().get_view_at(at), at);
+        } else
+        {
+            release(at);
+        }
+    };
+
+    wf::signal::connection_t<wf::post_input_event_signal<wlr_touch_down_event>> on_touch =
+        [=] (wf::post_input_event_signal<wlr_touch_down_event> *ev)
+    {
+        const auto at = wf::get_core().get_touch_position(ev->event->touch_id);
+        press(wf::get_core().get_view_at(at), at);
+    };
+
+    wf::signal::connection_t<wf::input_event_signal<wlr_touch_up_event>> on_touch_up =
+        [=] (wf::input_event_signal<wlr_touch_up_event> *ev)
+    {
+        release(wf::get_core().get_touch_position(ev->event->touch_id));
+    };
+
+    // a shortcut is not the click before it
+    wf::signal::connection_t<wf::input_event_signal<wlr_keyboard_key_event>> on_key =
+        [=] (wf::input_event_signal<wlr_keyboard_key_event>*)
+    {
+        last.clicked = false;
+    };
+
+    wf::signal::connection_t<wf::ipc::client_disconnected_signal> on_gone =
+        [=] (wf::ipc::client_disconnected_signal *ev)
+    {
+        watchers.erase(std::remove(watchers.begin(), watchers.end(), ev->client), watchers.end());
+    };
+
+    bool open_menu(wayfire_toplevel_view view)
+    {
+        auto output = view ? view->get_output() : nullptr;
+        if (watchers.empty() || !output || !view->is_mapped() || view->pending_fullscreen() ||
+            !last.clicked || (last.view != view->get_id()) ||
+            (wf::get_current_time() - last.released > ANSWER_MS))
+        {
+            return false;
+        }
+
+        // one click, one menu
+        last.clicked = false;
+        const auto layout = output->get_layout_geometry();
+        const auto window = view->get_geometry();
+        auto wset = output->wset();
+
+        wf::json_t event;
+        event["event"]  = "splash-windows-menu";
+        event["id"]     = view->get_id();
+        event["output"] = output->to_string();
+        event["x"] = int(last.at.x) - layout.x;
+        event["y"] = int(last.at.y) - layout.y;
+        event["width"]  = window.width;
+        event["height"] = window.height;
+        event["slot"]   = int(wf::grid::get_slot_from_tiled_edges(view->pending_tiled_edges()));
+        event["above"]  = view->has_data("wm-actions-above");
+        event["sticky"] = view->sticky;
+        event["workspace"]  = wset->get_view_main_workspace(view).x;
+        event["workspaces"] = wset->get_workspace_grid_size().width;
+        event["outputs"]    = wf::json_t::array();
+        for (auto& wo : wf::get_core().output_layout->get_outputs())
+        {
+            event["outputs"].append(wo->to_string());
+        }
+
+        bool told = false;
+        for (auto client : watchers)
+        {
+            told |= client->send_json(event);
+        }
+
+        if (told)
+        {
+            // an app that asked is owed an answer, also when nothing changed
+            if (auto surface = view->get_wlr_surface())
+            {
+                if (auto xdg = wlr_xdg_surface_try_from_wlr_surface(surface))
+                {
+                    wlr_xdg_surface_schedule_configure(xdg);
+                }
+            }
+        }
+
+        return told;
+    }
+
+    wf::ipc::method_callback_full ipc_watch =
+        [=] (const wf::json_t&, wf::ipc::client_interface_t *client) -> wf::json_t
+    {
+        if (client && (std::find(watchers.begin(), watchers.end(), client) == watchers.end()))
+        {
+            watchers.push_back(client);
+        }
+
+        return wf::ipc::json_ok();
+    };
+
+    static void leave_fullscreen(wayfire_toplevel_view view)
+    {
+        if (view->pending_fullscreen())
+        {
+            wf::get_core().default_wm->fullscreen_request(view, nullptr, false);
+        }
+    }
+
+    static void center(wayfire_toplevel_view view)
+    {
+        auto& wm   = *wf::get_core().default_wm;
+        auto area  = view->get_output()->workarea->get_workarea();
+        auto place = view->get_pending_geometry();
+        leave_fullscreen(view);
+        if (view->pending_tiled_edges())
+        {
+            // its own size again; one it never had: most of the screen
+            place = wm.get_last_windowed_geometry(view).value_or(
+                wf::geometry_t{0, 0, area.width * 2 / 3, area.height * 2 / 3});
+        }
+
+        place.x = area.x + (area.width - place.width) / 2;
+        // a window higher than the screen keeps its title bar
+        place.y = area.y + std::max(0, (area.height - place.height) / 2);
+        if (view->pending_tiled_edges())
+        {
+            wm.update_last_windowed_geometry(view, place);
+            wm.tile_request(view, 0);
+        } else
+        {
+            view->move(place.x, place.y);
+        }
+    }
+
+    wf::ipc::method_callback ipc_do = [=] (const wf::json_t& data) -> wf::json_t
+    {
+        auto view   = wf::toplevel_cast(wf::ipc::find_view_by_id(wf::ipc::json_get_uint64(data, "id")));
+        auto action = wf::ipc::json_get_string(data, "action");
+        if (!view || !view->is_mapped() || !view->get_output())
+        {
+            return wf::ipc::json_error("no such window");
+        }
+
+        auto output = view->get_output();
+        auto wset   = output->wset();
+        auto& wm    = *wf::get_core().default_wm;
+        // what this does is not the click on the button
+        last.clicked = false;
+        if (action == "slot")
+        {
+            const auto slot = wf::ipc::json_get_uint64(data, "slot");
+            if (slot > 9)
+            {
+                return wf::ipc::json_error("no such slot");
+            }
+
+            leave_fullscreen(view);
+            wm.tile_request(view, wf::grid::get_tiled_edges_for_slot(slot));
+        } else if (action == "center")
+        {
+            center(view);
+        } else if (action == "fullscreen")
+        {
+            wm.fullscreen_request(view, output, !view->pending_fullscreen());
+        } else if (action == "above")
+        {
+            wf::wm_actions_set_above_state_signal ev;
+            ev.view  = view;
+            ev.above = !view->has_data("wm-actions-above");
+            output->emit(&ev);
+        } else if (action == "sticky")
+        {
+            view->set_sticky(!view->sticky);
+        } else if (action == "workspace")
+        {
+            auto ws = wset->get_current_workspace();
+            ws.x += wf::ipc::json_get_int64(data, "by") < 0 ? -1 : 1;
+            if ((ws.x < 0) || (ws.x >= wset->get_workspace_grid_size().width))
+            {
+                return wf::ipc::json_error("no such workspace");
+            }
+
+            // along with it
+            wset->request_workspace(ws, {view});
+        } else if (action == "output")
+        {
+            const auto name = wf::ipc::json_get_string(data, "name");
+            for (auto& wo : wf::get_core().output_layout->get_outputs())
+            {
+                if ((wo->to_string() == name) && (wo != output))
+                {
+                    wf::move_view_to_output(view, wo, true);
+                    wm.focus_request(view);
+                    return wf::ipc::json_ok();
+                }
+            }
+
+            return wf::ipc::json_error("no such output");
+        } else
+        {
+            return wf::ipc::json_error("no such action");
+        }
+
+        return wf::ipc::json_ok();
+    };
+
+  public:
+    void init() override
+    {
+        auto wm = std::make_unique<window_manager_t>();
+        wm->asks = [=] (wayfire_toplevel_view view) { return open_menu(view); };
+        // it keeps nothing itself: what it knows of a window is with the window
+        wf::get_core().default_wm = std::move(wm);
+        wf::get_core().connect(&on_button);
+        wf::get_core().connect(&on_touch);
+        wf::get_core().connect(&on_touch_up);
+        wf::get_core().connect(&on_key);
+        ipc_repo->connect(&on_gone);
+        ipc_repo->register_method("splash-windows/watch", ipc_watch);
+        ipc_repo->register_method("splash-windows/do", ipc_do);
+    }
+
+    void fini() override
+    {
+        ipc_repo->unregister_method("splash-windows/watch");
+        ipc_repo->unregister_method("splash-windows/do");
+        wf::get_core().default_wm = std::make_unique<wf::window_manager_t>();
+    }
+};
+}
+
+DECLARE_WAYFIRE_PLUGIN(splash::splash_windows_t);

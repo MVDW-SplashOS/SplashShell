@@ -84,6 +84,7 @@ pub struct View {
     pub center_x: f64,
     /// maximized or fullscreen
     pub fills: bool,
+    pub minimized: bool,
 }
 
 pub fn list_views() -> Vec<View> {
@@ -101,6 +102,7 @@ pub fn list_views() -> Vec<View> {
                 center_x: v["geometry"]["x"].as_f64().unwrap_or(0.0)
                     + v["geometry"]["width"].as_f64().unwrap_or(0.0) / 2.0,
                 fills: (v["fullscreen"] == true || v["tiled-edges"] == 15) && v["minimized"] != true,
+                minimized: v["minimized"] == true,
             })
         })
         .collect()
@@ -211,6 +213,74 @@ pub mod overview {
             "splash-overview/set-backdrop",
             json!({ "path": path.to_string_lossy(), "tint": tint }),
         );
+    }
+}
+
+/// The splash-windows plugin: the menu of the maximize button.
+pub mod windows {
+    use super::*;
+    use std::net::Shutdown;
+    use std::sync::{Arc, Mutex};
+
+    /// Do `action` (see plugin/splash-windows.cpp) with a window.
+    pub fn act(id: u64, action: &str, more: Value) {
+        let mut data = json!({ "id": id, "action": action });
+        if let (Some(d), Value::Object(more)) = (data.as_object_mut(), more) {
+            d.extend(more);
+        }
+        call("splash-windows/do", data);
+    }
+
+    /// As long as this lives, a click on a maximize button is told instead of
+    /// done; without it the button maximizes.
+    pub struct Watch(Arc<Mutex<State>>);
+
+    #[derive(Default)]
+    struct State {
+        ended: bool,
+        sock: Option<UnixStream>,
+    }
+
+    impl Watch {
+        /// `heard` runs on the watching thread.
+        pub fn new(heard: impl Fn(Value) + Send + 'static) -> Watch {
+            let state = Arc::new(Mutex::new(State::default()));
+            let shared = state.clone();
+            std::thread::spawn(move || loop {
+                if let Some(mut sock) = socket() {
+                    {
+                        let mut s = shared.lock().unwrap();
+                        if s.ended {
+                            return;
+                        }
+                        s.sock = sock.try_clone().ok();
+                    }
+                    if send(&mut sock, &json!({ "method": "splash-windows/watch", "data": {} })).is_ok() {
+                        while let Ok(event) = recv::<Value>(&mut sock) {
+                            // the first is the answer
+                            if event["event"].is_string() {
+                                heard(event);
+                            }
+                        }
+                    }
+                }
+                if shared.lock().unwrap().ended {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            });
+            Watch(state)
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            let mut s = self.0.lock().unwrap();
+            s.ended = true;
+            if let Some(sock) = s.sock.take() {
+                let _ = sock.shutdown(Shutdown::Both);
+            }
+        }
     }
 }
 

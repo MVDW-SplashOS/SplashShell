@@ -33,6 +33,12 @@ shared_module('splash-capture', 'splash-capture.cpp',
   install: true,
   install_dir: plugindir)
 
+shared_module('splash-windows', 'splash-windows.cpp',
+  dependencies: [wayfire, wlroots],
+  cpp_args: ['-DWLR_USE_UNSTABLE', '-DWAYFIRE_PLUGIN'],
+  install: true,
+  install_dir: plugindir)
+
 test('display-geometry', executable('test-display-geometry', 'test-display-geometry.cpp'))
 
-install_data('splash-overview.xml', 'splash-displays.xml', 'splash-capture.xml', install_dir: metadatadir)
+install_data('splash-overview.xml', 'splash-displays.xml', 'splash-capture.xml', 'splash-windows.xml', install_dir: metadatadir)
