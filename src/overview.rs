@@ -22,6 +22,7 @@
 
 use crate::appgrid::{AppGrid, Hooks};
 use crate::apps;
+use crate::arriving;
 use crate::folders;
 use crate::layout;
 use crate::{iconscript, liveicon, sources, widgets};
@@ -896,7 +897,17 @@ impl Overview {
             actions.add_action(&action);
             menu.append(Some(label), Some(&format!("app.{name}")));
         };
-        {
+        let away = arriving::stands_for(app);
+        if let Some((id, state)) = &away {
+            let wishes: &[(&str, &str)] = match state {
+                arriving::State::Installing(_) => &[("show", "Show in Store"), ("stop", "Stop Installing")],
+                arriving::State::Offloaded => &[("restore", "Download"), ("show", "Show in Store"), ("uninstall", "Uninstall…")],
+            };
+            for (what, label) in wishes {
+                let (this, id) = (self.clone(), id.clone());
+                add(what, label, Box::new(move || this.ask_store(what, &id)));
+            }
+        } else {
             let (this, app) = (self.clone(), app.clone());
             add("new-window", if running.is_empty() { "Open" } else { "New Window" }, Box::new(move || this.launch(&app)));
         }
@@ -924,6 +935,17 @@ impl Overview {
         }
         if widget.has_css_class("app-tile") {
             self.grid.extend_menu(app, &menu, &actions);
+        }
+        if let Some(id) = arriving::from_store(app).filter(|_| away.is_none()) {
+            let store = gio::Menu::new();
+            for (what, label) in [("offload", "Offload App"), ("uninstall", "Uninstall…")] {
+                let (this, id) = (self.clone(), id.clone());
+                let action = gio::SimpleAction::new(what, None);
+                action.connect_activate(move |_, _| this.ask_store(what, &id));
+                actions.add_action(&action);
+                store.append(Some(label), Some(&format!("app.{what}")));
+            }
+            menu.append_section(None, &store);
         }
         if !running.is_empty() {
             let ids = running.to_vec();
@@ -1030,7 +1052,21 @@ impl Overview {
         }
     }
 
+    /// What opens a window of the Store closes the overview; the rest is seen
+    /// here.
+    fn ask_store(self: &Rc<Self>, what: &str, id: &str) {
+        if ["show", "uninstall"].contains(&what) {
+            self.close(true);
+        }
+        arriving::ask(what, id);
+    }
+
     fn launch(self: &Rc<Self>, app: &gio::AppInfo) {
+        match arriving::stands_for(app) {
+            Some((id, arriving::State::Offloaded)) => return self.ask_store("restore", &id),
+            Some((id, _)) => return self.ask_store("show", &id),
+            None => {}
+        }
         self.close(true);
         apps::launch(app);
     }
@@ -1130,6 +1166,95 @@ mod tests {
     /// their menus in it.
     ///
     ///     tests/gui.sh
+    /// Apps the Store installs or has offloaded.
+    #[test]
+    #[ignore = "needs a display"]
+    fn arriving_in_the_overview() {
+        let home = std::env::temp_dir().join(format!("splash-arriving-ov-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("applications")).unwrap();
+        std::fs::create_dir_all(home.join("run")).unwrap();
+        std::env::set_var("XDG_DATA_HOME", &home);
+        std::env::set_var("XDG_DATA_DIRS", home.join("none"));
+        std::env::set_var("XDG_CONFIG_HOME", home.join("config"));
+        std::env::set_var("XDG_RUNTIME_DIR", home.join("run"));
+        std::env::remove_var("WAYFIRE_SOCKET");
+        // a Store that writes down what it is asked
+        let asked = home.join("asked");
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        let store = home.join("bin/splash-store");
+        std::fs::write(&store, format!("#!/bin/sh\necho \"$@\" >> {}\n", asked.display())).unwrap();
+        std::fs::set_permissions(&store, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:{}", home.join("bin").display(), std::env::var("PATH").unwrap()));
+        crate::arriving::add_folders();
+        let put = |dir: &str, id: &str, more: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nName={}\nExec=true\nIcon=com.splashos.Files\n{more}\n", id.rsplit('.').next().unwrap());
+            std::fs::write(home.join(dir).join(format!("{id}.desktop")), text).unwrap();
+        };
+        let (coming, away) = ("run/splash-store/installing/applications", "splash-store/offloaded/applications");
+        put("applications", "org.x.Mail", "X-Flatpak=org.x.Mail");
+        put(away, "org.x.Chess", "X-SplashOS-App=org.x.Chess\nX-SplashOS-State=offloaded");
+        // back again: the real one goes first
+        put(away, "org.x.Mail", "X-SplashOS-App=org.x.Mail\nX-SplashOS-State=offloaded");
+
+        gtk::init().unwrap();
+        window(&gtk::Label::new(None)).destroy();
+        let app = adw::Application::new(Some("org.splashos.Test"), gio::ApplicationFlags::NON_UNIQUE);
+        app.register(gio::Cancellable::NONE).unwrap();
+        let monitor = gdk::Display::default().unwrap().monitors().item(0).and_downcast::<gdk::Monitor>().unwrap();
+        let ov = Overview::new(&app, &monitor);
+        ov.window.set_default_size(1280, 800);
+        ov.window.set_decorated(false);
+        ov.open_page(Page::Apps);
+        settle(500);
+        hands(&["manage".into()]);
+        let tile = |name: &str| with_text::<gtk::Button>(&ov.window, name).unwrap_or_else(|| panic!("no {name}"));
+        let bar = |name: &str| every::<gtk::ProgressBar>(&tile(name)).first().map(|b| b.fraction());
+        let grey = |name: &str| every::<gtk::Image>(&tile(name)).iter().any(|i| i.has_css_class("arriving"));
+        let last = || std::fs::read_to_string(&asked).unwrap_or_default().lines().last().map(String::from).unwrap_or_default();
+        let pick = |name: &str, action: &str| {
+            click(&tile(name), 3);
+            until("a menu", || ov.app_menu.borrow().as_ref().is_some_and(|m| m.is_visible()));
+            let menu = ov.app_menu.borrow().clone().unwrap();
+            shot(ov.window.upcast_ref(), &format!("arriving-menu-{name}"));
+            menu.popdown();
+            menu.activate_action(action, None).unwrap();
+            settle(300);
+        };
+        assert_eq!((bar("Chess"), grey("Chess"), bar("Mail"), grey("Mail")), (None, false, None, false));
+
+        // one that is being installed comes while the grid is open
+        put(coming, "org.x.Paint", "X-SplashOS-App=org.x.Paint\nX-SplashOS-State=installing");
+        until("its icon", || with_text::<gtk::Button>(&ov.window, "Paint").is_some());
+        assert_eq!((bar("Paint"), grey("Paint")), (Some(0.0), true));
+        crate::arriving::pretend("org.x.Paint", 0.6);
+        assert_eq!(bar("Paint"), Some(0.6));
+        shot(ov.window.upcast_ref(), "arriving");
+        pick("Paint", "app.stop");
+        assert_eq!(last(), "--stop=org.x.Paint");
+
+        // offloaded: a press downloads it, and the overview stays
+        click(&tile("Chess"), 1);
+        until("asked", || last() == "--restore=org.x.Chess");
+        assert!(ov.open.get());
+        crate::arriving::pretend("org.x.Chess", -1.0);
+        assert_eq!((bar("Chess"), grey("Chess")), (Some(0.0), true));
+        crate::arriving::pretend("org.x.Chess", 2.0);
+        assert_eq!((bar("Chess"), grey("Chess")), (None, false));
+
+        // it is there: the real one, in the same place
+        put("applications", "org.x.Paint", "X-Flatpak=org.x.Paint");
+        crate::arriving::pretend("org.x.Paint", 2.0);
+        std::fs::remove_file(home.join(coming).join("org.x.Paint.desktop")).unwrap();
+        until("the app itself", || with_text::<gtk::Button>(&ov.window, "Paint").is_some() && !grey("Paint"));
+        pick("Mail", "app.offload");
+        until("asked", || last() == "--offload=org.x.Mail");
+        assert!(ov.open.get());
+        pick("Mail", "app.uninstall");
+        until("asked", || last() == "--uninstall=org.x.Mail");
+        assert!(!ov.open.get());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     #[ignore = "needs a display"]
     fn folders_in_the_overview() {

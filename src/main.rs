@@ -21,6 +21,7 @@
 mod adwx;
 mod appgrid;
 mod apps;
+mod arriving;
 mod background;
 mod capture;
 #[cfg(feature = "coverage")]
@@ -195,6 +196,8 @@ fn main() -> glib::ExitCode {
         Some("--preview") => return preview(),
         _ => {}
     }
+    // icons of apps the Store installs or has offloaded
+    arriving::add_folders();
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -277,6 +280,9 @@ fn start(app: &adw::Application) {
     std::mem::forget(app.hold());
     // who its notifications are from
     glib::set_application_name("SplashOS");
+    if let Some(bus) = app.dbus_connection() {
+        arriving::listen(&bus);
+    }
 
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::PreferDark);
     let provider = gtk::CssProvider::new();

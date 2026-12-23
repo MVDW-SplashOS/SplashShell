@@ -75,6 +75,13 @@ button.widget-choice { padding: 8px; border-radius: 32px; }
 .folder-card { padding: 18px; color: white; }
 .folder-name { font-size: 15pt; font-weight: 700; }
 
+/* ---- apps that are not here (yet) ---------------------------------------- */
+
+.arriving { filter: grayscale(1) brightness(0.8); opacity: 0.75; }
+.arriving-bar trough { min-height: 6px; min-width: 0; border-radius: 99px; background-color: alpha(black, 0.6); box-shadow: 0 0 0 1px alpha(white, 0.55); }
+.arriving-bar progress { min-height: 6px; min-width: 0; border-radius: 99px; background-color: white; }
+.offloaded-sign { padding: 4px; border-radius: 99px; color: white; background-color: alpha(#232326, 0.85); box-shadow: 0 0 0 1px alpha(white, 0.25); }
+
 /* ---- desktop icons ------------------------------------------------------- */
 
 .desktop-icon {

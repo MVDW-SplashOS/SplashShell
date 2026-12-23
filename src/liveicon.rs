@@ -70,6 +70,9 @@ enum Painter {
 
 /// The icon of `app` at `size`, live when the app wants that.
 pub fn app_icon(app: &gio::AppInfo, size: i32) -> gtk::Widget {
+    if let Some(icon) = crate::arriving::icon(app, size) {
+        return icon;
+    }
     let image = gtk::Image::builder().pixel_size(size).build();
     if let Some(icon) = app.icon() {
         image.set_from_gicon(&icon);

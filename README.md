@@ -59,6 +59,11 @@ like GNOME. The same binary is also the login screen
   drop one beside an open folder to take it out, press the folder's name to
   change it, hold an app at the side of the screen to turn the page. Kept in
   `~/.config/splash-shell/folders.json`.
+- **Apps on their way** (`src/arriving.rs`) - an app the Store installs has
+  its icon at once, grey, with a bar for how far it is. An offloaded app (gone
+  to save space, its data kept) keeps its icon with an arrow: press it to
+  download the app again. "Offload App" and "Uninstall…" are in the menu of
+  apps from the Store. SplashStore's README has how the two talk.
 - **Effects** (`src/effects.rs`) - Reduced Animations (`enable-animations` of
   `org.gnome.desktop.interface`) and Reduced Graphics (`reduced-graphics` of
   SplashAdwaita's `com.splashos.desktop`), both in Settings › Appearance, for

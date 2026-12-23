@@ -10,6 +10,7 @@
 //! What is in which folder: folders.rs. The tiles of apps come from the
 //! overview, which has their menu too.
 
+use crate::arriving;
 use crate::folders::{self, Folders, Item};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
@@ -348,6 +349,9 @@ impl AppGrid {
             let image = gtk::Image::builder().pixel_size(32).hexpand(true).vexpand(true).build();
             if let Some(icon) = apps.get(i).and_then(|a| a.icon()) {
                 image.set_from_gicon(&icon);
+            }
+            if apps.get(i).and_then(arriving::stands_for).is_some_and(|(_, s)| s != arriving::State::Offloaded) {
+                image.add_css_class("arriving");
             }
             icons.attach(&image, i as i32 % 2, i as i32 / 2, 1, 1);
         }

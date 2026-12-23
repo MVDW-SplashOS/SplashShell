@@ -15,7 +15,7 @@ fi
 status=0
 $test || status=1
 pids=""
-for name in scripted_icon folders_by_hand on_the_desktop folders_in_the_overview; do
+for name in scripted_icon folders_by_hand on_the_desktop folders_in_the_overview arriving_in_the_overview; do
     dbus-run-session --config-file=tests/bus.conf -- xvfb-run -a -s "-screen 0 1280x800x24" $test "$name" -- --ignored &
     pids="$pids $!"
 done
