@@ -94,8 +94,8 @@ like GNOME. The same binary is also the login screen
   search; dragging a window to the top / side edge maximizes / tiles it;
   `Super+Up/Down/Left/Right` maximize, restore, tile.
 - **Window buttons** (`src/windows.rs`) - minimize, maximize and close. A
-  click on maximize opens a menu: fill, halves, quarters and center, full
-  screen, always on top, on all workspaces, another workspace or monitor.
+  click on maximize opens a menu: fill, halves, quarters and center, squares
+  to draw any other place on (the screen shows it meanwhile), full screen, always on top, on all workspaces, another workspace or monitor.
   Settings › Desktop has which buttons there are and whether maximize opens
   the menu or fills the screen. A double click on the title bar always fills.
   Minimized windows come back with `Alt+Tab` or their icon in the dash.

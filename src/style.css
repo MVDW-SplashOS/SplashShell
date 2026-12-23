@@ -205,3 +205,5 @@ button.screen-recording:hover { background-color: #e01b24; }
 .window-menu .tile.current { background-color: alpha(white, 0.20); }
 .window-menu .keys { opacity: 0.55; font-size: 9pt; }
 .window-menu separator { margin: 6px 8px; background-color: alpha(white, 0.15); }
+.window-menu .squares { margin: 8px 0 4px 0; }
+.window-preview { border-radius: 14px; background-color: alpha(var(--accent-bg-color), 0.30); box-shadow: inset 0 0 0 2px alpha(var(--accent-bg-color), 0.90); }

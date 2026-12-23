@@ -12,7 +12,8 @@
  *                                   "splash-windows-menu", ...} from now on
  *   splash-windows/do {id, action}  "slot" (with "slot": 0-9, as the grid
  *                                   plugin: 5 fills, 0 restores), "center",
- *                                   "fullscreen", "above", "sticky",
+ *                                   "place" (with "x", "y", "width",
+ *                                   "height" on the monitor), "fullscreen", "above", "sticky",
  *                                   "workspace" (with "by"), "output" (with
  *                                   "name")
  */
@@ -176,6 +177,7 @@ class splash_windows_t : public wf::plugin_interface_t
         event["y"] = int(last.at.y) - layout.y;
         event["width"]  = window.width;
         event["height"] = window.height;
+        event["area"]   = wf::ipc::geometry_to_json(output->workarea->get_workarea());
         event["slot"]   = int(wf::grid::get_slot_from_tiled_edges(view->pending_tiled_edges()));
         event["above"]  = view->has_data("wm-actions-above");
         event["sticky"] = view->sticky;
@@ -253,6 +255,23 @@ class splash_windows_t : public wf::plugin_interface_t
         }
     }
 
+    /* Here, as a window of its own size. One that cannot be so small stays on
+     * the screen. */
+    static void place(wayfire_toplevel_view view, wf::geometry_t to)
+    {
+        auto& wm  = *wf::get_core().default_wm;
+        auto area = view->get_output()->workarea->get_workarea();
+        auto min  = view->toplevel()->get_min_size();
+        to.width  = std::clamp(to.width, std::min(std::max(min.width, 1), area.width), area.width);
+        to.height = std::clamp(to.height, std::min(std::max(min.height, 1), area.height), area.height);
+        to.x = std::clamp(to.x, area.x, area.x + area.width - to.width);
+        to.y = std::clamp(to.y, area.y, area.y + area.height - to.height);
+        leave_fullscreen(view);
+        // "back to its own size", which is this one: with grid's animation
+        wm.update_last_windowed_geometry(view, to);
+        wm.tile_request(view, 0);
+    }
+
     wf::ipc::method_callback ipc_do = [=] (const wf::json_t& data) -> wf::json_t
     {
         auto view   = wf::toplevel_cast(wf::ipc::find_view_by_id(wf::ipc::json_get_uint64(data, "id")));
@@ -280,6 +299,15 @@ class splash_windows_t : public wf::plugin_interface_t
         } else if (action == "center")
         {
             center(view);
+        } else if (action == "place")
+        {
+            auto to = wf::ipc::geometry_from_json(data);
+            if (!to)
+            {
+                return wf::ipc::json_error("no such place");
+            }
+
+            place(view, *to);
         } else if (action == "fullscreen")
         {
             wm.fullscreen_request(view, output, !view->pending_fullscreen());
