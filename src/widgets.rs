@@ -1,16 +1,16 @@
 //! Widgets on the desktop: what an app draws with its script's `widget`
-//! function (iconscript.rs), on a grid over the wallpaper of the primary
-//! monitor.
+//! function (iconscript.rs), on the grid of the desktop (desk.rs), over the
+//! wallpaper of the primary monitor.
 //!
 //! The right button on the desktop adds one; on a widget it changes the
 //! size, what it may know, or removes it. Drag to move: an outline shows
-//! where it goes. A press does the action the script put there, or else
+//! where it goes, and the squares of the grid. A press does the action the script put there, or else
 //! opens the app. Which ones there are is kept in
 //! ~/.config/splash-shell/widgets, one per line: `<desktop id> <size>
 //! <column> <row>`, where -1 is the last column or row (desk.rs).
 
 use crate::desktopicons::DesktopIcons;
-use crate::desk::{Area, Corner, Grid, Slot};
+use crate::desk::{Area, Block, Corner, Grid, Slot, Span};
 use crate::iconscript::{self, Action, Surface};
 use crate::layout::BAR_HEIGHT;
 use crate::liveicon::{self, Actions};
@@ -22,11 +22,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// One cell of the grid, and the space between two.
+/// What the scripts draw for: a small one, and the space between two. On
+/// the desktop they are as large as their squares.
 const CELL: i32 = 160;
 const GAP: i32 = 16;
-/// Around the grid.
-const MARGIN: i32 = 24;
 /// How large they are in the window to add one.
 const PREVIEW: f64 = 0.7;
 /// A press that moves further than this is a drag.
@@ -52,24 +51,47 @@ struct Placed {
 
 impl Placed {
     fn area(&self, grid: &Grid) -> Area {
-        grid.place(self.slot, (self.surface.width, self.surface.height))
+        grid.place(self.slot, span(&self.surface))
+    }
+
+    fn block(&self, grid: &Grid) -> Block {
+        grid.block(self.slot, span(&self.surface))
     }
 }
 
-fn grid(screen: (i32, i32)) -> Grid {
-    Grid::new(screen, BAR_HEIGHT, MARGIN, CELL, GAP)
+/// A small one has two by two squares.
+fn span(s: &Surface) -> Span {
+    (2 * (s.width + GAP) / (CELL + GAP), 2 * (s.height + GAP) / (CELL + GAP))
 }
+
+/// How much larger than drawn for they are.
+fn scale(grid: &Grid) -> f64 {
+    grid.size((2, 2)).0 as f64 / CELL as f64
+}
+
+/// The first line of the file: its places are on the grid that the icons are
+/// on too. (An older shell skips it, it has no meaning there.)
+const MARK: &str = "# desktop-grid";
 
 fn parse(text: &str) -> Vec<Placed> {
     let line = |l: &str| {
         let mut w = l.split_whitespace();
         Some(Placed { app: w.next()?.into(), surface: size(w.next()?)?, slot: desk::parse(w.next()?, w.next()?)? })
     };
-    text.lines().filter_map(line).collect()
+    let mut all: Vec<Placed> = text.lines().filter_map(line).collect();
+    if !text.starts_with(MARK) {
+        // from when a small widget was one square of a grid of their own
+        let twice = |n: i32| if n < 0 { 2 * n + 1 } else { 2 * n };
+        for p in &mut all {
+            p.slot = Slot { col: twice(p.slot.col), row: twice(p.slot.row) };
+        }
+    }
+    all
 }
 
 fn write(placed: &[Placed]) -> String {
-    placed.iter().map(|p| format!("{} {} {} {}\n", p.app, p.surface.size, p.slot.col, p.slot.row)).collect()
+    let all: String = placed.iter().map(|p| format!("{} {} {} {}\n", p.app, p.surface.size, p.slot.col, p.slot.row)).collect();
+    format!("{MARK}\n{all}")
 }
 
 fn file() -> PathBuf {
@@ -97,7 +119,7 @@ struct Shown {
 struct Held {
     placed: Placed,
     widget: gtk::Overlay,
-    target: Option<(gtk::Box, Slot)>,
+    target: Option<(gtk::Box, gtk::DrawingArea, Slot)>,
 }
 
 pub struct Widgets {
@@ -111,7 +133,7 @@ pub struct Widgets {
     /// behind a window that fills the screen; the compositor would go on
     /// asking for frames
     covered: Rc<Cell<bool>>,
-    on_shown: RefCell<Option<Box<dyn Fn(Vec<Area>)>>>,
+    on_shown: RefCell<Option<Box<dyn Fn(Vec<Block>)>>>,
     /// for the menu of the desktop
     icons: RefCell<std::rc::Weak<DesktopIcons>>,
     menu: RefCell<Option<gtk::PopoverMenu>>,
@@ -170,7 +192,7 @@ impl Widgets {
     }
 
     /// Call `f` with where they are, whenever that changes.
-    pub fn connect_shown(&self, f: impl Fn(Vec<Area>) + 'static) {
+    pub fn connect_shown(&self, f: impl Fn(Vec<Block>) + 'static) {
         self.on_shown.replace(Some(Box::new(f)));
     }
 
@@ -180,13 +202,13 @@ impl Widgets {
     }
 
     fn grid(&self) -> Grid {
-        grid(self.screen.get())
+        Grid::new(self.screen.get(), BAR_HEIGHT)
     }
 
     /// Where all but `not` are.
-    fn taken(&self, not: Option<&Placed>) -> Vec<Area> {
+    fn taken(&self, not: Option<&Placed>) -> Vec<Block> {
         let grid = self.grid();
-        self.shown.borrow().iter().map(|s| &s.placed).filter(|p| Some(*p) != not).map(|p| p.area(&grid)).collect()
+        self.shown.borrow().iter().map(|s| &s.placed).filter(|p| Some(*p) != not).map(|p| p.block(&grid)).collect()
     }
 
     /// Build all of them again.
@@ -197,21 +219,21 @@ impl Widgets {
         }
         let grid = self.grid();
         let mut shown: Vec<Shown> = Vec::new();
-        let mut taken: Vec<Area> = Vec::new();
+        let mut taken: Vec<Block> = Vec::new();
         for placed in self.placed.borrow().iter() {
             // from a larger screen: where there is room, for now
             let mut placed = placed.clone();
-            let mut area = placed.area(&grid);
-            if !grid.fits(&area, &taken) {
-                let Some(slot) = grid.nearest((area.w, area.h), (area.x as f64, area.y as f64), &taken) else { continue };
+            if !grid.fits(&placed.block(&grid), &taken) {
+                let at = placed.area(&grid);
+                let Some(slot) = grid.nearest(span(&placed.surface), (at.x as f64, at.y as f64), &taken) else { continue };
                 placed.slot = slot;
-                area = placed.area(&grid);
             }
+            let area = placed.area(&grid);
             let Some(app) = desktop(&placed.app) else { continue };
             let Some(source) = iconscript::find(&app) else { continue };
-            let (widget, actions) = liveicon::app_widget(&app, source, placed.surface, 1.0, self.covered.clone());
+            let (widget, actions) = liveicon::app_widget(&app, source, placed.surface, scale(&grid), self.covered.clone());
             self.layer.put(&widget, area.x as f64, area.y as f64);
-            taken.push(area);
+            taken.push(placed.block(&grid));
             shown.push(Shown { placed, widget, actions });
         }
         self.shown.replace(shown);
@@ -275,13 +297,14 @@ impl Widgets {
         drag.connect_drag_end(move |g, _, _| {
             let Some(this) = weak.upgrade() else { return };
             let Some(Held { placed, widget, target }) = held.take() else { return };
-            if let Some((outline, _)) = &target {
+            if let Some((outline, squares, _)) = &target {
                 this.layer.remove(outline);
+                this.layer.remove(squares);
             }
             if widget.parent().is_none() {
                 return;
             }
-            if let Some((_, slot)) = target {
+            if let Some((_, _, slot)) = target {
                 match this.kept(&placed) {
                     Some(i) => this.change(|p| p[i] = Placed { slot, ..placed }),
                     None => this.show(),
@@ -298,20 +321,23 @@ impl Widgets {
     /// place with room for it.
     fn drag_to(&self, held: &mut Held, dx: f64, dy: f64) {
         let (grid, from) = (self.grid(), held.placed.area(&self.grid()));
-        let (outline, slot) = held.target.get_or_insert_with(|| {
+        let (outline, _, slot) = held.target.get_or_insert_with(|| {
             let outline = desk::outline(false);
             outline.set_size_request(from.w, from.h);
             self.layer.put(&outline, from.x as f64, from.y as f64);
             // below all of them, and the one that is held above
             outline.insert_after(&self.layer, None::<&gtk::Widget>);
+            let squares = desk::squares(grid, self.screen.get());
+            self.layer.put(&squares, 0.0, 0.0);
+            squares.insert_after(&self.layer, None::<&gtk::Widget>);
             held.widget.insert_before(&self.layer, None::<&gtk::Widget>);
             held.widget.add_css_class("held");
-            (outline, held.placed.slot)
+            (outline, squares, held.placed.slot)
         });
         let (x, y) = (from.x as f64 + dx, from.y as f64 + dy);
         self.layer.move_(&held.widget, x, y);
-        *slot = grid.nearest((from.w, from.h), (x, y), &self.taken(Some(&held.placed))).unwrap_or(held.placed.slot);
-        let to = grid.place(*slot, (from.w, from.h));
+        *slot = grid.nearest(span(&held.placed.surface), (x, y), &self.taken(Some(&held.placed))).unwrap_or(held.placed.slot);
+        let to = grid.place(*slot, span(&held.placed.surface));
         self.layer.move_(outline, to.x as f64, to.y as f64);
     }
 
@@ -424,8 +450,9 @@ impl Widgets {
     fn resize(self: &Rc<Self>, from: &Placed, surface: Surface) {
         let Some(i) = self.kept(from) else { return };
         let (grid, taken) = (self.grid(), self.taken(Some(from)));
-        let area = Placed { surface, ..from.clone() }.area(&grid);
-        let slot = if grid.fits(&area, &taken) { Some(from.slot) } else { grid.nearest((area.w, area.h), (area.x as f64, area.y as f64), &taken) };
+        let new = Placed { surface, ..from.clone() };
+        let area = new.area(&grid);
+        let slot = if grid.fits(&new.block(&grid), &taken) { Some(from.slot) } else { grid.nearest(span(&surface), (area.x as f64, area.y as f64), &taken) };
         match slot {
             Some(slot) => self.change(|p| p[i] = Placed { app: from.app.clone(), surface, slot }),
             None => self.tell("There is no room for this size on the desktop."),
@@ -493,7 +520,7 @@ impl Widgets {
     }
 
     fn add(self: &Rc<Self>, id: &str, surface: Surface) {
-        let Some(slot) = self.grid().free((surface.width, surface.height), Corner::TopLeft, &self.taken(None)) else {
+        let Some(slot) = self.grid().free(span(&surface), Corner::TopLeft, &self.taken(None)) else {
             return self.tell("There is no room for this widget on the desktop.");
         };
         self.change(|p| p.push(Placed { app: id.into(), surface, slot }));
@@ -591,11 +618,29 @@ mod tests {
     #[test]
     fn sizes() {
         assert_eq!(SIZES.map(|s| (s.width, s.height)), [(160, 160), (336, 160), (336, 336)]);
-        let grid = grid((1280, 800));
+        assert_eq!(SIZES.map(|s| span(&s)), [(2, 2), (4, 2), (4, 4)]);
+        let grid = Grid::new((1280, 800), BAR_HEIGHT);
         // a large one is as wide as two small ones beside each other
-        let (a, b, large) = (placed("small", 0, 0).area(&grid), placed("small", 1, 1).area(&grid), placed("large", 0, 0).area(&grid));
+        let (a, b, large) = (placed("small", 0, 0).area(&grid), placed("small", 2, 2).area(&grid), placed("large", 0, 0).area(&grid));
         assert_eq!((large.x, large.y, large.x + large.w, large.y + large.h), (a.x, a.y, b.x + b.w, b.y + b.h));
         assert!(a.y >= BAR_HEIGHT);
+        // what is drawn fills its squares
+        for screen in [(1280, 800), (1366, 768), (1920, 1080), (2560, 1440)] {
+            let grid = Grid::new(screen, BAR_HEIGHT);
+            for s in SIZES {
+                let (w, h) = grid.size(span(&s));
+                let drawn = |n: i32| (n as f64 * scale(&grid)).round() as i32;
+                assert!((w - drawn(s.width)).abs() <= 1 && (h - drawn(s.height)).abs() <= 1, "{screen:?} {s:?} {w} {h}");
+            }
+        }
+    }
+
+    #[test]
+    fn from_the_old_grid() {
+        let old = "org.x.App large 0 0\norg.x.App small 2 1\norg.x.App small -1 -2\n";
+        assert_eq!(parse(old), [placed("large", 0, 0), placed("small", 4, 2), placed("small", -1, -3)]);
+        // only once
+        assert_eq!(parse(&write(&parse(old))), parse(old));
     }
 
     #[test]

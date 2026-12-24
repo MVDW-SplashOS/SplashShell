@@ -508,7 +508,7 @@ fn picture((x, y, w, h): (f64, f64, f64, f64), screen: Rect) -> gtk::DrawingArea
     area
 }
 
-fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+pub fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     use std::f64::consts::FRAC_PI_2;
     cr.new_sub_path();
     for (i, (cx, cy)) in [(x + w - r, y + r), (x + w - r, y + h - r), (x + r, y + h - r), (x + r, y + r)].into_iter().enumerate() {

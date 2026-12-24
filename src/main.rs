@@ -368,7 +368,7 @@ fn start(app: &adw::Application) {
     {
         // the icons make way for the widgets
         let icons = shell.icons.clone();
-        shell.widgets.connect_shown(move |areas| icons.set_widgets(areas));
+        shell.widgets.connect_shown(move |blocks| icons.set_widgets(blocks));
         shell.widgets.set_icons(&shell.icons);
     }
     shell.apply_layout();

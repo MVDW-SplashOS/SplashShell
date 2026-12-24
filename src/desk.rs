@@ -1,7 +1,7 @@
-//! Places on the desktop, for the widgets and the icons: a grid that starts
-//! at all four sides of the screen. What does not divide by the size of a
-//! cell is left over in the middle, so that things can stand along the right
-//! and the bottom as well as along the left and the top.
+//! Places on the desktop: one grid of squares for the widgets and the icons,
+//! so that all of it lines up. An icon has one square, a small widget two by
+//! two. The squares are as large as fits the screen best; what is left over
+//! is around the grid.
 
 use gtk::prelude::*;
 
@@ -14,19 +14,29 @@ pub struct Slot {
     pub row: i32,
 }
 
+/// How many squares something has: columns, rows.
+pub type Span = (i32, i32);
+
+/// The squares something is on, counted from the top left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Block {
+    pub col: i32,
+    pub row: i32,
+    pub span: Span,
+}
+
+impl Block {
+    fn meets(&self, o: &Block) -> bool {
+        self.col < o.col + o.span.0 && o.col < self.col + self.span.0 && self.row < o.row + o.span.1 && o.row < self.row + self.span.1
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
     pub x: i32,
     pub y: i32,
     pub w: i32,
     pub h: i32,
-}
-
-impl Area {
-    /// Is there less than `gap` between them?
-    fn near(&self, o: &Area, gap: i32) -> bool {
-        self.x < o.x + o.w + gap && o.x < self.x + self.w + gap && self.y < o.y + o.h + gap && o.y < self.y + self.h + gap
-    }
 }
 
 /// The corner `free` starts in.
@@ -36,69 +46,98 @@ pub enum Corner {
     TopRight,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// The least there is around the grid.
+const MARGIN: i32 = 16;
+/// From one square to the next.
+const STEPS: std::ops::RangeInclusive<i32> = 100..=112;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
-    pub area: Area,
-    pub cell: i32,
+    pub x: i32,
+    pub y: i32,
+    pub cols: i32,
+    pub rows: i32,
+    /// from one square to the next, and what of that is between them
+    pub step: i32,
     pub gap: i32,
 }
 
 impl Grid {
-    /// All of a screen, but for the bar and a margin.
-    pub fn new((w, h): (i32, i32), bar: i32, margin: i32, cell: i32, gap: i32) -> Grid {
-        Grid { area: Area { x: margin, y: bar + margin, w: w - 2 * margin, h: h - bar - 2 * margin }, cell, gap }
+    /// All of a screen, but for the bar.
+    pub fn new((w, h): (i32, i32), bar: i32) -> Grid {
+        let (w, h) = (w - 2 * MARGIN, h - bar - 2 * MARGIN);
+        // the drawings of the widgets are made for 160 with 16 between them
+        let gap = |step: i32| (step as f64 * 2.0 / 11.0).round() as i32;
+        let left = |length: i32, step: i32| (length + gap(step)).rem_euclid(step);
+        let step = STEPS.min_by_key(|s| left(w, *s).max(left(h, *s))).expect("some");
+        let gap = gap(step);
+        let count = |length: i32| ((length + gap) / step).max(0);
+        Grid { x: MARGIN + left(w, step) / 2, y: bar + MARGIN + left(h, step) / 2, cols: count(w), rows: count(h), step, gap }
     }
 
-    fn step(&self) -> i32 {
-        self.cell + self.gap
+    pub fn block(&self, slot: Slot, span: Span) -> Block {
+        let from = |n: i32, count: i32, size: i32| if n < 0 { count - size + n + 1 } else { n };
+        Block { col: from(slot.col, self.cols, span.0), row: from(slot.row, self.rows, span.1), span }
     }
 
-    /// Where something of this size is.
-    pub fn place(&self, slot: Slot, (w, h): (i32, i32)) -> Area {
-        let along = |n: i32, from: i32, length: i32, size: i32| if n < 0 { from + length - size + (n + 1) * self.step() } else { from + n * self.step() };
-        Area { x: along(slot.col, self.area.x, self.area.w, w), y: along(slot.row, self.area.y, self.area.h, h), w, h }
+    /// How large something is that has so many squares.
+    pub fn size(&self, (cols, rows): Span) -> (i32, i32) {
+        (cols * self.step - self.gap, rows * self.step - self.gap)
+    }
+
+    /// Where something is.
+    pub fn place(&self, slot: Slot, span: Span) -> Area {
+        let (b, (w, h)) = (self.block(slot, span), self.size(span));
+        Area { x: self.x + b.col * self.step, y: self.y + b.row * self.step, w, h }
     }
 
     /// On the screen, and clear of what is there?
-    pub fn fits(&self, place: &Area, taken: &[Area]) -> bool {
-        let a = &self.area;
-        place.x >= a.x && place.y >= a.y && place.x + place.w <= a.x + a.w && place.y + place.h <= a.y + a.h && !taken.iter().any(|t| place.near(t, self.gap))
+    pub fn fits(&self, b: &Block, taken: &[Block]) -> bool {
+        b.col >= 0 && b.row >= 0 && b.col + b.span.0 <= self.cols && b.row + b.span.1 <= self.rows && !taken.iter().any(|t| b.meets(t))
     }
 
-    /// How many fit in this length.
-    fn count(&self, length: i32, size: i32) -> i32 {
-        if size > length { 0 } else { (length - size) / self.step() + 1 }
+    fn all(&self, span: Span) -> impl Iterator<Item = Block> {
+        let (cols, rows) = (self.cols - span.0 + 1, self.rows - span.1 + 1);
+        (0..cols).flat_map(move |col| (0..rows).map(move |row| Block { col, row, span }))
     }
 
-    /// The free place nearest to `x`,`y` (its top left corner).
-    pub fn nearest(&self, size: (i32, i32), (x, y): (f64, f64), taken: &[Area]) -> Option<Slot> {
-        // each half of the screen keeps to its own side, or neighbours would
-        // be a little out of line; the other side only fills up the middle
-        let lines = |length: i32, from: i32, size: i32, at: f64| {
-            let n = self.count(length, size);
-            (-n..n).map(move |i| {
-                let v = if i < 0 { from + length - size + (i + 1) * self.step() } else { from + i * self.step() };
-                let far = 2 * (v - from) + size > length;
-                let away = (v as f64 - at).abs() + if far == (i < 0) { 0.0 } else { self.step() as f64 / 2.0 };
-                (i, away)
-            }).collect::<Vec<_>>()
-        };
-        let (cols, rows) = (lines(self.area.w, self.area.x, size.0, x), lines(self.area.h, self.area.y, size.1, y));
-        let all = cols.iter().flat_map(|&(col, dx)| rows.iter().map(move |&(row, dy)| (Slot { col, row }, dx.hypot(dy))));
-        all.filter(|(slot, _)| self.fits(&self.place(*slot, size), taken)).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(slot, _)| slot)
+    /// The free place nearest to `x`,`y` (its top left corner). It counts
+    /// from the sides that are nearest.
+    pub fn nearest(&self, span: Span, (x, y): (f64, f64), taken: &[Block]) -> Option<Slot> {
+        let away = |b: &Block| (((self.x + b.col * self.step) as f64) - x).hypot(((self.y + b.row * self.step) as f64) - y);
+        let b = self.all(span).filter(|b| self.fits(b, taken)).min_by(|a, b| away(a).total_cmp(&away(b)))?;
+        let side = |n: i32, count: i32, size: i32| if 2 * n + size > count { n + size - count - 1 } else { n };
+        Some(Slot { col: side(b.col, self.cols, span.0), row: side(b.row, self.rows, span.1) })
     }
 
     /// The first free place, column by column from a corner.
-    pub fn free(&self, size: (i32, i32), corner: Corner, taken: &[Area]) -> Option<Slot> {
-        let (cols, rows) = (self.count(self.area.w, size.0), self.count(self.area.h, size.1));
-        let all = (0..cols).flat_map(|c| (0..rows).map(move |row| Slot { col: if corner == Corner::TopRight { -1 - c } else { c }, row }));
-        let mut all = all.filter(|slot| self.fits(&self.place(*slot, size), taken));
-        // things that keep to the other sides can be in the way of all of these
-        all.next().or_else(|| {
-            let at = self.place(Slot { col: if corner == Corner::TopRight { -1 } else { 0 }, row: 0 }, size);
-            self.nearest(size, (at.x as f64, at.y as f64), taken)
-        })
+    pub fn free(&self, span: Span, corner: Corner, taken: &[Block]) -> Option<Slot> {
+        let all = self.all(span).map(|b| Slot { col: if corner == Corner::TopRight { -1 - b.col } else { b.col }, row: b.row });
+        let mut all = all.filter(|slot| self.fits(&self.block(*slot, span), taken));
+        all.next()
     }
+}
+
+/// The squares of the grid, seen while something is dragged: as in the menu
+/// of windows (windows.rs).
+pub fn squares(grid: Grid, (w, h): (i32, i32)) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder().content_width(w).content_height(h).can_target(false).css_classes(["desktop-squares"]).build();
+    area.set_draw_func(move |_, cr, _, _| {
+        let side = (grid.step - grid.gap) as f64;
+        for col in 0..grid.cols {
+            for row in 0..grid.rows {
+                let (x, y) = ((grid.x + col * grid.step) as f64, (grid.y + row * grid.step) as f64);
+                crate::windows::rounded(cr, x, y, side, side, 18.0);
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.12);
+                let _ = cr.fill_preserve();
+                // seen on a white wallpaper too
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.10);
+                cr.set_line_width(1.0);
+                let _ = cr.stroke();
+            }
+        }
+    });
+    area
 }
 
 /// What shows where the thing that is dragged will go.
@@ -132,54 +171,71 @@ pub fn parse(col: &str, row: &str) -> Option<Slot> {
 mod tests {
     use super::*;
 
-    const SCREENS: [(i32, i32); 6] = [(1280, 800), (1280, 900), (1920, 1080), (2560, 1800), (1080, 1920), (3840, 2160)];
-    const SMALL: (i32, i32) = (160, 160);
-    const LARGE: (i32, i32) = (336, 336);
+    const SCREENS: [(i32, i32); 9] = [(1280, 720), (1280, 800), (1366, 768), (1536, 864), (1920, 1080), (1920, 1200), (2560, 1440), (3440, 1440), (1080, 1920)];
+    const SPANS: [Span; 4] = [(1, 1), (2, 2), (4, 2), (4, 4)];
 
     fn grid(screen: (i32, i32)) -> Grid {
-        Grid::new(screen, 32, 24, 160, 16)
+        Grid::new(screen, 32)
+    }
+
+    #[test]
+    fn fills_the_screen() {
+        for (w, h) in SCREENS {
+            let g = grid((w, h));
+            for span in SPANS {
+                let first = g.place(Slot { col: 0, row: 0 }, span);
+                let last = g.place(Slot { col: -1, row: -1 }, span);
+                let (left, top, right, bottom) = (first.x, first.y - 32, w - last.x - last.w, h - last.y - last.h);
+                // as much on both sides, and not much
+                assert!((left - right).abs() <= 1 && (top - bottom).abs() <= 1, "{w}x{h} {g:?}");
+                assert!(left.min(top) >= MARGIN && left.max(top) <= 40, "{w}x{h}: {left} {top} {g:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn everything_lines_up() {
+        for screen in SCREENS {
+            let g = grid(screen);
+            let icon = |col, row| g.place(Slot { col, row }, (1, 1));
+            // a large widget begins and ends where four icons do, also when
+            // it is counted from the other side
+            for (col, row) in [(1, 1), (-1, -1), (2, -2)] {
+                let a = g.place(Slot { col, row }, (4, 4));
+                let b = g.block(Slot { col, row }, (4, 4));
+                let (first, last) = (icon(b.col, b.row), icon(b.col + 3, b.row + 3));
+                assert_eq!((a.x, a.y, a.x + a.w, a.y + a.h), (first.x, first.y, last.x + last.w, last.y + last.h));
+            }
+            assert_eq!(icon(0, 0), icon(-g.cols, -g.rows));
+        }
     }
 
     #[test]
     fn reaches_every_side() {
         for (w, h) in SCREENS {
             let g = grid((w, h));
-            for size in [SMALL, (336, 160), LARGE] {
-                let drop = |x: i32, y: i32| g.place(g.nearest(size, (x as f64, y as f64), &[]).unwrap(), size);
-                let (right, bottom) = (w - 24 - size.0, h - 24 - size.1);
-                assert_eq!(drop(-50, -50), Area { x: 24, y: 56, w: size.0, h: size.1 });
-                assert_eq!(drop(right + 60, bottom + 60), Area { x: right, y: bottom, w: size.0, h: size.1 }, "{w}x{h}");
-                assert_eq!((drop(right - 9, 60).x, drop(30, bottom - 9).y), (right, bottom), "{w}x{h}");
+            for span in SPANS {
+                let drop = |x: i32, y: i32| g.nearest(span, (x as f64, y as f64), &[]).unwrap();
+                assert_eq!(drop(-50, -50), Slot { col: 0, row: 0 });
+                assert_eq!(drop(w, h), Slot { col: -1, row: -1 });
             }
-        }
-    }
-
-    #[test]
-    fn neighbours_line_up() {
-        for screen in SCREENS {
-            let g = grid(screen);
-            // along the right side, dropped carelessly
-            let mut taken: Vec<Area> = Vec::new();
-            for i in 0..3 {
-                let at = ((screen.0 - 190 - 176 * i) as f64 + 40.0, 90.0);
-                let a = g.place(g.nearest(SMALL, at, &taken).unwrap(), SMALL);
-                taken.push(a);
-            }
-            assert!(taken.windows(2).all(|t| t[0].x - t[1].x == 176 && t[0].y == t[1].y), "{screen:?} {taken:?}");
         }
     }
 
     #[test]
     fn beside_what_is_there() {
         let g = grid((1280, 900));
-        let there = g.place(Slot { col: -1, row: -1 }, LARGE);
-        let slot = g.nearest(SMALL, (there.x as f64 + 10.0, there.y as f64 + 100.0), &[there]).unwrap();
-        let a = g.place(slot, SMALL);
-        assert!(g.fits(&a, &[there]) && a.x + a.w + 16 == there.x, "{a:?} {there:?}");
+        let there = g.block(Slot { col: -1, row: -1 }, (4, 4));
+        let at = g.place(Slot { col: -1, row: -1 }, (4, 4));
+        let slot = g.nearest((2, 2), (at.x as f64 + 10.0, at.y as f64 + 100.0), &[there]).unwrap();
+        let b = g.block(slot, (2, 2));
+        assert!(g.fits(&b, &[there]) && b.col + 2 == there.col, "{b:?} {there:?}");
         // nothing left, and too large
-        assert_eq!(g.nearest(SMALL, (0.0, 0.0), &[g.area]), None);
-        assert_eq!(g.free(SMALL, Corner::TopLeft, &[g.area]), None);
-        assert_eq!(grid((300, 900)).nearest(LARGE, (0.0, 0.0), &[]), None);
+        let all = Block { col: 0, row: 0, span: (g.cols, g.rows) };
+        assert_eq!(g.nearest((1, 1), (0.0, 0.0), &[all]), None);
+        assert_eq!(g.free((1, 1), Corner::TopLeft, &[all]), None);
+        assert_eq!(grid((300, 900)).nearest((4, 4), (0.0, 0.0), &[]), None);
+        assert_eq!(grid((20, 20)).free((1, 1), Corner::TopLeft, &[]), None);
     }
 
     #[test]
@@ -187,15 +243,10 @@ mod tests {
         let g = grid((1280, 800));
         let mut taken = Vec::new();
         for i in 0..20 {
-            let slot = g.free(SMALL, Corner::TopRight, &taken).unwrap();
-            assert_eq!(slot, Slot { col: -1 - i / 4, row: i % 4 });
-            taken.push(g.place(slot, SMALL));
+            let slot = g.free((1, 1), Corner::TopRight, &taken).unwrap();
+            assert_eq!(slot, Slot { col: -1 - i / g.rows, row: i % g.rows });
+            taken.push(g.block(slot, (1, 1)));
         }
-        assert_eq!(g.free(SMALL, Corner::TopLeft, &taken), Some(Slot { col: 0, row: 0 }));
-        // also between things from both sides
-        while let Some(slot) = g.free(SMALL, Corner::TopLeft, &taken) {
-            taken.push(g.place(slot, SMALL));
-        }
-        assert_eq!(g.nearest(SMALL, (0.0, 0.0), &taken), None);
+        assert_eq!(g.free((2, 2), Corner::TopLeft, &taken), Some(Slot { col: 0, row: 0 }));
     }
 }

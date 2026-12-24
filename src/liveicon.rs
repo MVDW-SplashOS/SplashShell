@@ -123,13 +123,13 @@ fn live(image: gtk::Image, icon: Option<gio::Icon>, painter: Painter, size: i32)
 }
 
 /// A widget of an app, with its normal icon when the script fails.
-/// `scale` is for previews. It stands still while `paused`.
+/// `scale` makes it larger or smaller than it is drawn for. It stands still while `paused`.
 pub fn app_widget(app: &gio::DesktopAppInfo, source: Source, surface: Surface, scale: f64, paused: Rc<Cell<bool>>) -> (gtk::Overlay, Actions) {
     let image = gtk::Image::builder().pixel_size(64).halign(gtk::Align::Center).valign(gtk::Align::Center).build();
     if let Some(icon) = app.icon() {
         image.set_from_gicon(&icon);
     }
-    let (width, height) = ((surface.width as f64 * scale) as i32, (surface.height as f64 * scale) as i32);
+    let (width, height) = ((surface.width as f64 * scale).round() as i32, (surface.height as f64 * scale).round() as i32);
     let area = area(width, height);
     let overlay = gtk::Overlay::builder().child(&image).overflow(gtk::Overflow::Hidden).css_classes(["desktop-widget"]).build();
     overlay.set_size_request(width, height);

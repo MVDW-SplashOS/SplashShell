@@ -81,16 +81,18 @@ like GNOME. The same binary is also the login screen
   `~/.config/splashos/settings/com.splashos.Shell.json`. A double click opens
   one in the file manager; a drive is mounted first (`udisksctl`), its menu
   unmounts it. They can be dragged, keep their place, and make way for
-  widgets.
+  widgets, on the same grid.
 - **New files** (`src/newfile.rs`, the same file as in SplashFiles) - a right
   click on the desktop makes a folder, an empty text file, document or file,
   or a copy of a template: whatever is in `~/Templates` (`XDG_TEMPLATES_DIR`),
   with a menu for each folder in there. Files on the desktop open with their
   app and can be renamed and moved to the trash.
 - **Widgets** (`src/widgets.rs`) - the same script can draw widgets on the
-  desktop: right-click the desktop, Add Widget. Drag one to move it: an
-  outline shows where it goes. The grid (`src/desk.rs`, also for the desktop
-  icons) starts at all four sides of the screen. Scripts can show pictures
+  desktop: right-click the desktop, Add Widget. Drag one to move it: the
+  squares of the grid are seen, and an outline shows where it goes. There is
+  one grid (`src/desk.rs`) for the widgets and the icons, with squares as
+  large as fits the screen best: an icon has one, a small widget 2x2, a medium
+  one 4x2 and a large one 4x4. Scripts can show pictures
   (`src/pictures.rs`), what the system knows (`src/sources.rs`), have parts
   to press, and show frames that a process of the app draws
   (`src/renderer.rs`). How to write all this is in the `manual` repository,
