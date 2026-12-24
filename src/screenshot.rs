@@ -721,7 +721,9 @@ impl Stage {
         let Some((left, top, scale)) = self.ground(on) else { return false };
         let pen = i.pen.borrow().clone();
         pen.turn.set(pen.turn.get() + 1);
-        let mark = Mark::new(pen.tool.get(), markup::COLORS[pen.color.get()].1, 1.0 / scale, ((x - left) / scale, (y - top) / scale));
+        let mut mark = Mark::new(pen.tool.get(), markup::COLORS[pen.color.get()].1, 1.0 / scale, ((x - left) / scale, (y - top) / scale));
+        // one that is taken back is counted again
+        mark.number = 1 + i.marks.borrow().iter().filter(|m| m.on == on && m.mark.tool == Tool::Number).count();
         i.marks.borrow_mut().push(Drawn { on, turn: pen.turn.get(), mark, node: RefCell::default() });
         i.drawing.set(true);
         self.aside(true);
@@ -1155,6 +1157,7 @@ impl Screenshots {
             (Tool::Highlighter, "Highlighter (4)"),
             (Tool::Arrow, "Arrow (5)"),
             (Tool::Box, "Box (6)"),
+            (Tool::Number, "Number (7)"),
         ];
         let tools: Vec<(Tool, gtk::ToggleButton)> = names
             .into_iter()
@@ -1400,7 +1403,7 @@ impl Screenshots {
             K::Escape => self.dismiss(),
             K::z if ctrl => s.undo(),
             K::d if !s.film.is_active() => s.draw.set_active(!s.draw.is_active()),
-            K::_1 | K::_2 | K::_3 | K::_4 | K::_5 | K::_6 if s.pen.on.get() => {
+            K::_1 | K::_2 | K::_3 | K::_4 | K::_5 | K::_6 | K::_7 if s.pen.on.get() => {
                 let n = key.to_unicode().and_then(|c| c.to_digit(10)).unwrap_or(1) as usize;
                 s.tools[n - 1].1.set_active(true);
             }

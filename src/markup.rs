@@ -1,5 +1,5 @@
 //! What is drawn on a screenshot before it is taken: a pen, a highlighter,
-//! arrows, boxes, and black bars or blocks over what nobody should see. The same drawing
+//! arrows, boxes, numbers, and black bars or blocks over what nobody should see. The same drawing
 //! goes over the still screen (screenshot.rs) and into the picture.
 //!
 //! A block looks like pixels made large, but it is not: those, and a blur,
@@ -20,6 +20,7 @@ pub enum Tool {
     Highlighter,
     Arrow,
     Box,
+    Number,
 }
 
 pub type Color = (f64, f64, f64);
@@ -46,12 +47,14 @@ pub struct Mark {
     pub tool: Tool,
     pub color: Color,
     pub size: f64,
+    /// what a number says
+    pub number: usize,
     points: Vec<Point>,
 }
 
 impl Mark {
     pub fn new(tool: Tool, color: Color, size: f64, at: Point) -> Mark {
-        Mark { tool, color, size, points: vec![at] }
+        Mark { tool, color, size, number: 1, points: vec![at] }
     }
 
     /// The pointer is here now.
@@ -62,6 +65,8 @@ impl Mark {
                     self.points.push(to);
                 }
             }
+            // it is taken along
+            Tool::Number => self.points = vec![to],
             _ => {
                 self.points.truncate(1);
                 self.points.push(to);
@@ -69,10 +74,10 @@ impl Mark {
         }
     }
 
-    /// Something can be seen of it: a pen leaves a dot too.
+    /// Something can be seen of it: a pen leaves a dot too, and a number needs a click.
     pub fn counts(&self) -> bool {
         let (_, _, w, h) = self.corners();
-        matches!(self.tool, Tool::Pen | Tool::Highlighter) || w.max(h) >= LEAST * self.size
+        matches!(self.tool, Tool::Pen | Tool::Highlighter | Tool::Number) || w.max(h) >= LEAST * self.size
     }
 
     fn corners(&self) -> (f64, f64, f64, f64) {
@@ -141,6 +146,17 @@ impl Mark {
                 rounded(cr, (x, y, w, h), round);
                 cr.stroke()?;
             }
+            Tool::Number => {
+                // dark on the light colours
+                let on = if 0.3 * r + 0.59 * g + 0.11 * b > 0.65 { 0.1 } else { 1.0 };
+                cr.arc(first.0, first.1, 14.0 * self.size, 0.0, TAU);
+                cr.fill_preserve()?;
+                cr.set_source_rgb(on, on, on);
+                cr.set_line_width(2.0 * self.size);
+                cr.stroke()?;
+                let text = self.number.to_string();
+                figures(cr, &text, first, [17.0, 15.0, 11.0][text.len().min(3) - 1] * self.size)?;
+            }
             Tool::Bar => {
                 cr.set_antialias(cairo::Antialias::None);
                 cr.set_source_rgb(0.0, 0.0, 0.0);
@@ -176,6 +192,18 @@ fn chance(i: u32, j: u32) -> f64 {
     n = (n ^ (n >> 15)).wrapping_mul(0x2C1B_3C6D);
     n = (n ^ (n >> 12)).wrapping_mul(0x297A_2D39);
     f64::from((n ^ (n >> 15)) & 0xFFFF) / 65535.0
+}
+
+/// Bold, with the middle at a point.
+fn figures(cr: &Context, text: &str, (x, y): Point, large: f64) -> Result<(), cairo::Error> {
+    cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(large);
+    let e = cr.text_extents(text)?;
+    cr.move_to(x - e.x_bearing() - e.width() / 2.0, y - e.y_bearing() - e.height() / 2.0);
+    cr.show_text(text)?;
+    // it ends behind the text, and a line would go on from there
+    cr.new_path();
+    Ok(())
 }
 
 pub fn rounded(cr: &Context, (x, y, w, h): (f64, f64, f64, f64), r: f64) {
@@ -301,6 +329,12 @@ pub fn icon(cr: &Context, tool: Tool) -> Result<(), cairo::Error> {
             rounded(cr, (2.0, 3.0, 12.0, 10.0), 2.5);
             cr.stroke()
         }
+        Tool::Number => {
+            cr.set_line_width(1.5);
+            cr.arc(8.0, 8.0, 6.75, 0.0, TAU);
+            cr.stroke()?;
+            figures(cr, "1", (8.0, 8.0), 10.0)
+        }
     }
 }
 
@@ -392,6 +426,27 @@ mod tests {
         let nothing = picture(20, 20, |_, _| [0; 4]);
         let p = Pixels::of(&apply(&nothing, &[mark(Tool::Box, red, (2.0, 2.0), (18.0, 18.0))], 1.0).unwrap());
         assert!(p.data.iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn a_number_is_where_it_was_let_go() {
+        let white = picture(100, 100, |_, _| [255, 255, 255, 255]);
+        let with = |n: usize| {
+            let mut m = mark(Tool::Number, COLORS[0].1, (20.0, 20.0), (60.0, 60.0));
+            m.number = n;
+            assert!(m.counts());
+            Pixels::of(&apply(&white, &[m], 1.0).unwrap()).data
+        };
+        let (one, two) = (with(1), with(2));
+        let green = |x: usize, y: usize| one[(y * 100 + x) * 4 + 1];
+        assert!(green(60, 49) < 100 && green(20, 20) == 255 && green(60, 80) == 255);
+        assert_ne!(one, two);
+        // no line from one to the next
+        let two = [(20.0, 20.0), (80.0, 80.0)].map(|at| mark(Tool::Number, COLORS[0].1, at, at));
+        let both = Pixels::of(&apply(&picture(100, 100, |_, _| [0, 0, 0, 255]), &two, 1.0).unwrap()).data;
+        for y in 40..60 {
+            assert!(both[y * 400..(y + 1) * 400].chunks(4).all(|p| p == [0, 0, 0, 255]), "{y}");
+        }
     }
 
     #[test]

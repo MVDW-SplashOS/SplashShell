@@ -380,7 +380,8 @@ As in GNOME (`src/screenshot.rs`, `src/capture.rs`, `src/recorder.rs`,
 - Pictures are PNGs in `Pictures/Screenshots` and on the clipboard.
 - `D`, or the pencil, draws on the picture before it is taken
   (`src/markup.rs`): black bars or pixelated blocks over what nobody should
-  see, a pen, a highlighter, arrows and boxes (`1` to `6`), with `Ctrl+Z`. A
+  see, a pen, a highlighter, arrows, boxes and numbers that count up by
+  themselves (`1` to `7`), with `Ctrl+Z`. A
   block is one average colour with some chance in it: unlike a blur or real
   pixels, it cannot be undone, but it does tell how dark the place was; a bar
   does not. Drawing on a window stays with that window.
