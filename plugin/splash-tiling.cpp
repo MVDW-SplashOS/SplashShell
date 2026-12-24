@@ -108,7 +108,7 @@ class splash_tiling_t : public wf::plugin_interface_t, public wf::per_output_tra
 
     // ---- places -----------------------------------------------------------
 
-    static wf::point_t offset(wf::output_t *output, wf::point_t ws)
+    static wf::pointf_t offset(wf::output_t *output, wf::point_t ws)
     {
         auto size = output->get_screen_size();
         auto here = output->wset()->get_current_workspace();
@@ -119,12 +119,20 @@ class splash_tiling_t : public wf::plugin_interface_t, public wf::per_output_tra
     {
         auto a = output->workarea->get_workarea();
         const int g = std::max(0, int(gap));
-        return {a.x + g, a.y + g, std::max(1, a.width - 2 * g), std::max(1, a.height - 2 * g)};
+        // whole pixels inside it (with a fractional scale it may not be)
+        const int x = std::ceil(a.x) + g, y = std::ceil(a.y) + g;
+        return {x, y, std::max(1, int(std::floor(a.x + a.width)) - g - x),
+            std::max(1, int(std::floor(a.y + a.height)) - g - y)};
+    }
+
+    static rect_t rect(const wf::geometry_t& g)
+    {
+        return {int(std::lround(g.x)), int(std::lround(g.y)), int(std::lround(g.width)), int(std::lround(g.height))};
     }
 
     static wf::geometry_t geometry(const rect_t& r)
     {
-        return {r.x, r.y, r.width, r.height};
+        return {double(r.x), double(r.y), double(r.width), double(r.height)};
     }
 
     /** Where it is or goes, on its workspace. */
@@ -137,8 +145,9 @@ class splash_tiling_t : public wf::plugin_interface_t, public wf::per_output_tra
         }
 
         auto size = view->get_output()->get_screen_size();
-        at.x = ((at.x + at.width / 2) % size.width + size.width) % size.width - at.width / 2;
-        at.y = ((at.y + at.height / 2) % size.height + size.height) % size.height - at.height / 2;
+        auto wrap = [] (double v, double n) { return v - std::floor(v / n) * n; };
+        at.x = wrap(at.x + at.width / 2, size.width) - at.width / 2;
+        at.y = wrap(at.y + at.height / 2, size.height) - at.height / 2;
         return at;
     }
 
@@ -433,7 +442,7 @@ class splash_tiling_t : public wf::plugin_interface_t, public wf::per_output_tra
             const size_t i = std::find(windows.begin(), windows.end(), ev->view) - windows.begin();
             auto g = ev->view->get_pending_geometry();
             tiling::resized(room(output), std::max(0, int(gap)), ratio(data(ev->view)->group), all, i,
-                {g.x, g.y, g.width, g.height});
+                rect(g));
             data(ev->view)->weight = all[i].weight;
         }
 
@@ -676,7 +685,7 @@ class splash_tiling_t : public wf::plugin_interface_t, public wf::per_output_tra
 
         auto windows = on_workspace(view->get_output(), view->get_output()->wset()->get_current_workspace());
         auto g = view->get_pending_geometry();
-        const rect_t from = tiled(view) ? *data(view)->place : rect_t{g.x, g.y, g.width, g.height};
+        const rect_t from = tiled(view) ? *data(view)->place : rect(g);
         const int i = tiling::beside(from, places(windows), dx, dy);
         if (i < 0)
         {

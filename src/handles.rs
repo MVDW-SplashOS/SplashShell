@@ -112,12 +112,16 @@ impl Front {
 
 fn front() -> Option<Front> {
     let reply = wayfire::call("window-rules/get-focused-view", json!({}))?;
-    let v = &reply["info"];
+    read(&reply["info"])
+}
+
+/// A window as Wayfire tells it: since 0.11 its places are not whole numbers.
+fn read(v: &serde_json::Value) -> Option<Front> {
     if v["role"] != "toplevel" || v["mapped"] != true || v["minimized"] == true {
         return None;
     }
-    let n = |k: &str| v["geometry"][k].as_i64().map(|n| n as i32);
-    let b = |k: &str| v["base-geometry"][k].as_i64().unwrap_or(0) as i32;
+    let n = |k: &str| v["geometry"][k].as_f64().map(|n| n.round() as i32);
+    let b = |k: &str| v["base-geometry"][k].as_f64().unwrap_or(0.0).round() as i32;
     Some(Front { id: v["id"].as_u64()?, pid: v["pid"].as_i64().unwrap_or(0), x: n("x")?, y: n("y")?, size: (n("width")?, n("height")?), surface: Place { x: b("x"), y: b("y"), w: b("width"), h: b("height") }, output: v["output-name"].as_str().unwrap_or("").into() })
 }
 
@@ -875,6 +879,18 @@ mod tests {
         assert_eq!(moved((3, 8), End::First, -1), (0, 8));
         assert_eq!(moved((3, 8), End::Last, 20), (3, 20));
         assert_eq!(moved((3, 8), End::Last, 1), (3, 4));
+    }
+
+    #[test]
+    fn windows_of_wayfire() {
+        let place = |x: serde_json::Value| json!({"x": x, "y": 40, "width": 628.0, "height": 852});
+        for x in [json!(1288), json!(1288.0), json!(1287.6)] {
+            let v = json!({"id": 5, "pid": 7, "role": "toplevel", "mapped": true, "minimized": false, "output-name": "A", "geometry": place(x.clone()), "base-geometry": place(x)});
+            let f = read(&v).unwrap();
+            assert_eq!((f.x, f.y, f.size), (1288, 40, (628, 852)));
+            assert_eq!((f.surface.x, f.surface.w), (1288, 628));
+        }
+        assert!(read(&json!({"role": "toplevel", "mapped": true, "minimized": true})).is_none());
     }
 
     #[test]

@@ -246,12 +246,12 @@ class splash_windows_t : public wf::plugin_interface_t
         {
             // its own size again; one it never had: most of the screen
             place = wm.get_last_windowed_geometry(view).value_or(
-                wf::geometry_t{0, 0, area.width * 2 / 3, area.height * 2 / 3});
+                wf::geometry_t{0, 0, std::floor(area.width * 2 / 3), std::floor(area.height * 2 / 3)});
         }
 
-        place.x = area.x + (area.width - place.width) / 2;
+        place.x = area.x + std::floor((area.width - place.width) / 2);
         // a window higher than the screen keeps its title bar
-        place.y = area.y + std::max(0, (area.height - place.height) / 2);
+        place.y = area.y + std::max(0.0, std::floor((area.height - place.height) / 2));
         if (view->pending_tiled_edges())
         {
             wm.update_last_windowed_geometry(view, place);
@@ -269,8 +269,8 @@ class splash_windows_t : public wf::plugin_interface_t
         auto& wm  = *wf::get_core().default_wm;
         auto area = view->get_output()->workarea->get_workarea();
         auto min  = view->toplevel()->get_min_size();
-        to.width  = std::clamp(to.width, std::min(std::max(min.width, 1), area.width), area.width);
-        to.height = std::clamp(to.height, std::min(std::max(min.height, 1), area.height), area.height);
+        to.width  = std::clamp(to.width, std::min(std::max<double>(min.width, 1), area.width), area.width);
+        to.height = std::clamp(to.height, std::min(std::max<double>(min.height, 1), area.height), area.height);
         to.x = std::clamp(to.x, area.x, area.x + area.width - to.width);
         to.y = std::clamp(to.y, area.y, area.y + area.height - to.height);
         leave_fullscreen(view);

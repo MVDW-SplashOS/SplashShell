@@ -212,7 +212,7 @@ static layout_t default_layout(wf::dimensions_t screen)
         int top = l.thumbs_top + (thumbs ? l.thumbs_height + (int)std::round(spacing * 0.4) : 0);
         int h   = std::max(100, screen.height - dash - spacing - top);
         int w   = (int)std::round(1.0 * h * screen.width / std::max(1, screen.height));
-        m.card   = {(screen.width - w) / 2, top, w, h};
+        m.card   = {double((screen.width - w) / 2), double(top), double(w), double(h)};
         m.gap    = (int)std::clamp((screen.width - w) / 2.0 - w * 0.4, 24.0, 80.0);
         m.radius = (int)std::round(30.0 * w / std::max(1, screen.width));
     }
@@ -238,10 +238,10 @@ static T lerp(T a, T b, double t)
 static wf::geometry_t lerp_geometry(wf::geometry_t a, wf::geometry_t b, double t)
 {
     return {
-        (int)std::round(lerp<double>(a.x, b.x, t)),
-        (int)std::round(lerp<double>(a.y, b.y, t)),
-        (int)std::round(lerp<double>(a.width, b.width, t)),
-        (int)std::round(lerp<double>(a.height, b.height, t)),
+        std::round(lerp<double>(a.x, b.x, t)),
+        std::round(lerp<double>(a.y, b.y, t)),
+        std::round(lerp<double>(a.width, b.width, t)),
+        std::round(lerp<double>(a.height, b.height, t)),
     };
 }
 
@@ -257,7 +257,7 @@ class card_stream_node_t : public wf::scene::node_t
         std::vector<wf::scene::render_instance_uptr> instances;
         std::vector<bool> is_desktop_environment;
 
-        wf::point_t get_offset()
+        wf::pointf_t get_offset()
         {
             auto g   = self->output->get_relative_geometry();
             auto cws = self->output->wset()->get_current_workspace();
@@ -287,7 +287,7 @@ class card_stream_node_t : public wf::scene::node_t
         instance_t(card_stream_node_t *self, wf::scene::damage_callback push_damage)
         {
             this->self = self;
-            auto translated = [this, push_damage] (wf::region_t damage)
+            auto translated = [this, push_damage] (wf::regionf_t damage)
             {
                 damage += -get_offset();
                 push_damage(damage);
@@ -320,7 +320,7 @@ class card_stream_node_t : public wf::scene::node_t
         }
 
         void schedule_instructions(std::vector<wf::scene::render_instruction_t>& instructions,
-            const wf::render_target_t& target, wf::region_t& damage) override
+            const wf::render_target_t& target, wf::regionf_t& damage) override
         {
             auto bbox = self->get_bounding_box();
             auto our_damage = damage & bbox;
@@ -368,7 +368,7 @@ class card_stream_node_t : public wf::scene::node_t
             }
         }
 
-        void compute_visibility(wf::output_t *output, wf::region_t& visible) override
+        void compute_visibility(wf::output_t *output, wf::regionf_t& visible) override
         {
             wf::scene::compute_visibility_from_list(instances, output, visible, -get_offset());
         }
@@ -439,14 +439,14 @@ class card_wall_node_t : public wf::scene::node_t
             instances.resize(self->streams.size());
             for (size_t i = 0; i < self->streams.size(); i++)
             {
-                auto push_child = [=] (const wf::region_t& damage)
+                auto push_child = [=] (const wf::regionf_t& damage)
                 {
                     self->buffer_damage[i] |= damage;
                     // the screen area of this card
-                    wf::region_t screen;
+                    wf::regionf_t screen;
                     for (auto& rect : damage)
                     {
-                        auto box = wlr_box_from_pixman_box(rect) + wf::origin(self->ws_rect(i));
+                        auto box = geometry_from_pixman_box(rect) + wf::origin(self->ws_rect(i));
                         screen |= wf::scale_box(self->state->viewport, self->get_bounding_box(), box);
                     }
 
@@ -464,7 +464,7 @@ class card_wall_node_t : public wf::scene::node_t
         }
 
         void schedule_instructions(std::vector<wf::scene::render_instruction_t>& instructions,
-            const wf::render_target_t& target, wf::region_t& damage) override
+            const wf::render_target_t& target, wf::regionf_t& damage) override
         {
             // refresh the card buffers that are visible and damaged
             for (size_t i = 0; i < self->streams.size(); i++)
@@ -475,7 +475,7 @@ class card_wall_node_t : public wf::scene::node_t
                     continue;
                 }
 
-                wf::region_t visible_damage = self->buffer_damage[i];
+                wf::regionf_t visible_damage = self->buffer_damage[i];
                 if (visible_damage.empty())
                 {
                     continue;
@@ -508,16 +508,13 @@ class card_wall_node_t : public wf::scene::node_t
             auto& st = *self->state;
             data.pass->clear(data.damage, st.background);
 
-            auto out = wf::geometry_to_fbox(self->get_bounding_box());
-            auto vp  = wf::geometry_to_fbox(st.viewport);
+            auto out = self->get_bounding_box();
 
             auto& backdrop = shared_backdrop();
-            if (backdrop.texture && backdrop.texture->get_texture().texture)
+            if (auto tex = backdrop.texture ? backdrop.texture->get_texture() : nullptr)
             {
-                auto tex = backdrop.texture->get_texture();
-                tex.source_box  = backdrop_source(backdrop.texture->get_size(),
-                    wf::dimensions(self->get_bounding_box()));
-                tex.filter_mode = WLR_SCALE_FILTER_BILINEAR;
+                tex->set_source_box(backdrop_source(backdrop.texture->get_size(), wf::dimensions(out)));
+                tex->set_filter_mode(WLR_SCALE_FILTER_BILINEAR);
                 data.pass->add_texture(tex, data.target, out, data.damage);
                 if (backdrop.tint.a > 0)
                 {
@@ -527,8 +524,7 @@ class card_wall_node_t : public wf::scene::node_t
 
             for (size_t i = 0; i < self->streams.size(); i++)
             {
-                auto box = wf::geometry_to_fbox(self->ws_rect(i));
-                auto geometry = wf::scale_fbox(vp, out, box);
+                auto geometry = wf::scale_box(st.viewport, out, self->ws_rect(i));
                 if ((geometry.x > out.x + out.width) || (geometry.x + geometry.width < out.x))
                 {
                     continue;
@@ -541,8 +537,10 @@ class card_wall_node_t : public wf::scene::node_t
                     continue;
                 }
 
-                auto tex = wf::texture_t{self->buffers[i].get_texture()};
-                tex.filter_mode = WLR_SCALE_FILTER_BILINEAR;
+                // whole pixels: the corner masks have to end where the card does
+                geometry = wf::from_integer_box(wf::to_integer_box(geometry));
+                auto tex = wf::texture_t::from_aux(self->buffers[i]);
+                tex->set_filter_mode(WLR_SCALE_FILTER_BILINEAR);
                 data.pass->add_texture(tex, data.target, geometry, data.damage);
 
                 if (dim < 1.0)
@@ -557,11 +555,11 @@ class card_wall_node_t : public wf::scene::node_t
             // framed in the accent colour; they fade with the overview
             for (size_t i = 0; i < st.thumbs.size() && i < self->streams.size(); i++)
             {
-                auto t = wf::geometry_to_fbox(st.thumbs[i] + wf::origin(self->get_bounding_box()));
+                auto t = st.thumbs[i] + wf::origin(out);
                 if ((int)i == st.current)
                 {
                     double b = THUMB_INDICATOR;
-                    wlr_fbox frame = {t.x - b, t.y - b, t.width + 2 * b, t.height + 2 * b};
+                    wf::geometry_t frame = {t.x - b, t.y - b, t.width + 2 * b, t.height + 2 * b};
                     self->render_rounded(data, self->buffers[i].get_texture(), frame,
                         THUMB_INDICATOR_RADIUS, 1.0, st.progress, THUMB_ACCENT);
                 }
@@ -570,11 +568,11 @@ class card_wall_node_t : public wf::scene::node_t
             }
         }
 
-        void compute_visibility(wf::output_t *output, wf::region_t&) override
+        void compute_visibility(wf::output_t *output, wf::regionf_t&) override
         {
             for (size_t i = 0; i < self->streams.size(); i++)
             {
-                wf::region_t ws_region = self->streams[i]->get_bounding_box();
+                wf::regionf_t ws_region = self->streams[i]->get_bounding_box();
                 for (auto& ch : instances[i])
                 {
                     ch->compute_visibility(output, ws_region);
@@ -588,7 +586,7 @@ class card_wall_node_t : public wf::scene::node_t
     wall_state_t *state;
     std::vector<std::shared_ptr<card_stream_node_t>> streams;
     std::vector<wf::auxilliary_buffer_t> buffers;
-    std::vector<wf::region_t> buffer_damage;
+    std::vector<wf::regionf_t> buffer_damage;
 
     /* corner mask: the backdrop colour with a transparent disc, 2r x 2r */
     std::unique_ptr<wf::owned_texture_t> corner_tex;
@@ -641,7 +639,7 @@ class card_wall_node_t : public wf::scene::node_t
     /* Draw a card through the rounded-corner shader. False without GLES
      * (or when the shader failed): the caller falls back to corner masks. */
     bool render_rounded(const wf::scene::render_instruction_t& data, wlr_texture *texture,
-        wlr_fbox card, double radius, double dim, double alpha = 1.0,
+        wf::geometry_t card, double radius, double dim, double alpha = 1.0,
         std::optional<wf::color_t> solid = {})
     {
         auto& cp = card_program();
@@ -679,11 +677,10 @@ class card_wall_node_t : public wf::scene::node_t
 
             GL_CALL(glEnable(GL_BLEND));
             GL_CALL(glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA));
-            for (const auto& box : data.damage)
+            wf::gles::for_each_scissor_rect(data.target, data.damage, []
             {
-                wf::gles::render_target_logic_scissor(data.target, wlr_box_from_pixman_box(box));
                 GL_CALL(glDrawArrays(GL_TRIANGLE_FAN, 0, 4));
-            }
+            });
 
             GL_CALL(glDisable(GL_SCISSOR_TEST));
             cp.program.deactivate();
@@ -691,7 +688,7 @@ class card_wall_node_t : public wf::scene::node_t
     }
 
     /* Cover the card's four corners with quarter masks of radius r. */
-    void add_corners(const wf::scene::render_instruction_t& data, wlr_fbox card, double r)
+    void add_corners(const wf::scene::render_instruction_t& data, wf::geometry_t card, double r)
     {
         if (r < 0.5)
         {
@@ -716,9 +713,9 @@ class card_wall_node_t : public wf::scene::node_t
         for (auto& c : corners)
         {
             auto tex = corner_tex->get_texture();
-            tex.source_box  = wlr_fbox{c.sx, c.sy, q, q};
-            tex.filter_mode = WLR_SCALE_FILTER_BILINEAR;
-            data.pass->add_texture(tex, data.target, wlr_fbox{c.x, c.y, r, r}, data.damage);
+            tex->set_source_box(wlr_fbox{c.sx, c.sy, q, q});
+            tex->set_filter_mode(WLR_SCALE_FILTER_BILINEAR);
+            data.pass->add_texture(tex, data.target, wf::geometry_t{c.x, c.y, r, r}, data.damage);
         }
     }
 
@@ -802,8 +799,8 @@ static std::map<wayfire_toplevel_view, spread_t> compute_spread(
         for (auto& v : views)
         {
             auto b = wf::view_bounding_box_up_to(v, TRANSFORMER_NAME);
-            double s = std::min({1.0, (cw - pad) / std::max(1, b.width),
-                (ch - pad) / std::max(1, b.height)});
+            double s = std::min({1.0, (cw - pad) / std::max(1.0, b.width),
+                (ch - pad) / std::max(1.0, b.height)});
             sum += s * s * b.width * b.height;
         }
 
@@ -826,8 +823,8 @@ static std::map<wayfire_toplevel_view, spread_t> compute_spread(
         double cy = area.y + (row + 0.5) * ch;
 
         auto b = wf::view_bounding_box_up_to(views[i], TRANSFORMER_NAME);
-        double s = std::min({1.0, (cw - pad) / std::max(1, b.width),
-            (ch - pad) / std::max(1, b.height)});
+        double s = std::min({1.0, (cw - pad) / std::max(1.0, b.width),
+            (ch - pad) / std::max(1.0, b.height)});
         result[views[i]] = {s, cx - (b.x + b.width / 2.0), cy - (b.y + b.height / 2.0)};
     }
 
@@ -943,7 +940,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             return l;
         }
 
-        return default_layout(output->get_screen_size());
+        return default_layout(wf::dimensions(output->get_relative_geometry()));
     }
 
     bool show_thumbs()
@@ -974,13 +971,14 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         auto l    = current_layout();
         auto size = output->get_screen_size();
         int th    = std::max(8, l.thumbs_height - 2 * THUMB_PADDING);
-        int tw    = (int)std::round(1.0 * th * size.width / std::max(1, size.height));
+        int tw    = (int)std::round(1.0 * th * size.width / std::max(1.0, size.height));
         int n     = ws_count();
         int total = n * tw + (n - 1) * THUMB_PADDING;
         int x     = (size.width - total) / 2;
         for (int i = 0; i < n; i++)
         {
-            rects.push_back({x + i * (tw + THUMB_PADDING), l.thumbs_top + THUMB_PADDING, tw, th});
+            rects.push_back({double(x + i * (tw + THUMB_PADDING)), double(l.thumbs_top + THUMB_PADDING),
+                double(tw), double(th)});
         }
 
         return rects;
@@ -988,7 +986,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
     double card_scale()
     {
-        return 1.0 * card_rect().width / std::max(1, output->get_screen_size().width);
+        return 1.0 * card_rect().width / std::max(1.0, output->get_screen_size().width);
     }
 
     int gap_wall()
@@ -1010,10 +1008,10 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         double s  = card_scale();
         auto r    = ws_rect(i);
         return {
-            (int)std::round(r.x - c.x / s),
-            (int)std::round(r.y - c.y / s),
-            (int)std::round(size.width / s),
-            (int)std::round(size.height / s),
+            std::round(r.x - c.x / s),
+            std::round(r.y - c.y / s),
+            std::round(size.width / s),
+            std::round(size.height / s),
         };
     }
 
@@ -1068,8 +1066,8 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
     {
         auto size = output->get_screen_size();
         wf::geometry_t area = {
-            (int)(size.width * 0.04), (int)(size.height * 0.05),
-            (int)(size.width * 0.92), (int)(size.height * 0.90),
+            std::floor(size.width * 0.04), std::floor(size.height * 0.05),
+            std::floor(size.width * 0.92), std::floor(size.height * 0.90),
         };
         return compute_spread(views_on(current_ws()), area);
     }
@@ -1434,7 +1432,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
     wf::axis_callback on_modifier_scroll = [=] (wlr_pointer_axis_event *ev)
     {
         auto cursor = wf::get_core().get_cursor_position();
-        if (wf::get_core().output_layout->get_output_at(cursor.x, cursor.y) != output)
+        if (!(output->get_layout_geometry() & cursor))
         {
             return false;
         }
@@ -1571,7 +1569,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             return;
         }
 
-        wf::point_t to = {(int)global.x, (int)global.y};
+        wf::pointf_t to = global;
         if (drag_helper->view)
         {
             drag_helper->handle_motion(to);
@@ -1602,8 +1600,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         wf::move_drag::drag_options_t opts;
         opts.initial_scale   = 1.0 / std::max(0.05, card_scale());
         opts.enable_snap_off = false;
-        drag_helper->start_drag(view, wf::move_drag::find_relative_grab(bbox,
-            {(int)local.x, (int)local.y}), opts);
+        drag_helper->start_drag(view, wf::move_drag::find_relative_grab(bbox, local), opts);
         input_grab->set_wants_raw_input(true);
         drag_helper->handle_motion(to);
     }
@@ -1627,7 +1624,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         {
             auto og    = wf::origin(output->get_layout_geometry());
             auto local = to_current_ws({1.0 * ev->grab_position.x - og.x, 1.0 * ev->grab_position.y - og.y});
-            ev->grab_position = wf::point_t{(int)local.x, (int)local.y} + og;
+            ev->grab_position = local + og;
             wf::move_drag::adjust_view_on_output(ev);
         }
 
@@ -1856,10 +1853,10 @@ class splash_overview_global_t : public wf::plugin_interface_t,
         auto mode_from = [] (wf::json_t m, card_mode_t& out)
         {
             out.card = {
-                (int)wf::ipc::json_get_int64(m, "x"),
-                (int)wf::ipc::json_get_int64(m, "y"),
-                (int)wf::ipc::json_get_int64(m, "width"),
-                (int)wf::ipc::json_get_int64(m, "height"),
+                (double)wf::ipc::json_get_int64(m, "x"),
+                (double)wf::ipc::json_get_int64(m, "y"),
+                (double)wf::ipc::json_get_int64(m, "width"),
+                (double)wf::ipc::json_get_int64(m, "height"),
             };
             if (m.has_member("gap") && m["gap"].is_int())
             {

@@ -4,7 +4,7 @@ project('splash-overview', 'cpp',
   default_options: ['cpp_std=c++17', 'buildtype=release', 'warning_level=2'])
 
 wayfire = dependency('wayfire')
-wlroots = dependency('wlroots-0.19')
+wlroots = dependency('wlroots-0.20')
 cairo   = dependency('cairo')
 
 plugindir   = wayfire.get_variable(pkgconfig: 'plugindir')
