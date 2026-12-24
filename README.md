@@ -120,6 +120,13 @@ like GNOME. The same binary is also the login screen
   screen until another is used. Not Wayfire's simple-tile: that forgets its
   layout whenever the number of workspaces changes, which it does all the time
   here.
+- **Points at selected text** (`src/handles.rs`) - as on a phone: a point to
+  grab at both ends of selected text, to change what is selected. One service
+  for every toolkit, over the accessibility bus (AT-SPI): GTK 3 and 4 and
+  Chromium's pages (Surf) are tested; Qt, Firefox and Electron speak it too.
+  GTK 4 needs the additions in the gtk4 recipe. Not for passwords, and not
+  where an app does not let its selection be changed. Settings › Desktop
+  switches it.
 - **Workspaces** - dynamic like GNOME's (the used ones plus one empty one,
   kept by the plugin). `Super+Page Up/Down`
   or `Ctrl+Alt+Left/Right` switch, in the overview too, with `Shift` the

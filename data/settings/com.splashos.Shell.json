@@ -55,6 +55,18 @@
       ]
     },
     {
+      "title": "Selected Text",
+      "settings": [
+        {
+          "key": "text-handles",
+          "type": "switch",
+          "title": "Points to Grab",
+          "subtitle": "At both ends of selected text, to change what is selected. Apps describe their text for this, as for a screen reader.",
+          "default": true
+        }
+      ]
+    },
+    {
       "title": "Desktop Icons",
       "settings": [
         {

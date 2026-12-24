@@ -33,6 +33,7 @@ mod effects;
 mod folders;
 mod framed;
 mod greeter;
+mod handles;
 #[cfg(test)]
 mod hands;
 mod iconscript;
@@ -317,6 +318,7 @@ fn start(app: &adw::Application) {
     input::follow();
     windows::follow();
     tiling::follow();
+    handles::follow();
 
     let intro = std::env::var("SPLASH_SHELL_INTRO").is_ok_and(|v| v == "1");
     // apps started from the shell must not inherit it
@@ -471,6 +473,9 @@ fn start(app: &adw::Application) {
                 ov.on_event(&event);
                 windows::on_event(&event);
                 let name = event["event"].as_str().unwrap_or_default();
+                if matches!(name, "view-focused" | "view-minimized" | "wset-workspace-changed") {
+                    handles::windows_changed();
+                }
                 if matches!(name, "view-mapped" | "view-unmapped" | "view-tiled" | "view-fullscreen" | "view-minimized" | "wset-workspace-changed" | "view-workspace-changed") {
                     if let Some(shell) = weak.upgrade() {
                         shell.look_for_cover();
