@@ -244,7 +244,13 @@ between.
 |-------|------|
 | greetd | PAM, logind session, VT 1; runs the greeter as user `greeter` |
 | cage | kiosk Wayland compositor for the greeter |
-| `splash-shell --greeter` | user + password, then asks greetd to start `splash-session` |
+| `splash-shell --greeter` | user + password, or a finger on the fingerprint reader, then asks greetd to start `splash-session` |
+
+While the password field is there, the login screen also logs in as
+`fingerprint:NAME`: greetd (patched in BuildScripts) uses the PAM service
+`greetd-fingerprint` for that. It is cancelled first when somebody enters a
+password. Nothing shows without a reader, or when the user has no finger in
+Settings → Accounts.
 
 greetd config (`/etc/greetd/config.toml`, written by the desktop-splash
 edition, simplified):

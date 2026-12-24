@@ -5,6 +5,7 @@
 use crate::framed;
 use serde::{Deserialize, Serialize};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -131,6 +132,115 @@ pub fn login(
     }
 }
 
+const WAITING: u8 = 0;
+const STARTING: u8 = 1;
+const STOPPED: u8 = 2;
+const FAILED: u8 = 3; // the finger was right, the session did not start
+
+/// A login that waits for a finger, next to the password field. greetd
+/// prepares one login at a time, so a password login has to `stop` it first.
+#[derive(Default)]
+pub struct Finger {
+    state: AtomicU8,
+    done: AtomicBool,
+}
+
+impl Finger {
+    /// Wait until `username` touches the reader and start the session, as
+    /// `login` does. `tell` gets what PAM says meanwhile (true: an error, for
+    /// example a finger that was not recognized). `before` is the one this
+    /// one takes over from. Blocking, for as long as nobody touches it.
+    pub fn wait(
+        &self,
+        before: Option<&Finger>,
+        username: &str,
+        cmd: &[String],
+        env: &[String],
+        tell: impl Fn(bool, String),
+    ) -> Result<(), LoginError> {
+        if let Some(before) = before {
+            before.stop();
+        }
+        let result = self.run(username, cmd, env, tell);
+        if result.is_err() {
+            let _ = self.state.compare_exchange(STARTING, FAILED, SeqCst, SeqCst);
+        }
+        self.done.store(true, SeqCst);
+        result
+    }
+
+    fn run(
+        &self,
+        username: &str,
+        cmd: &[String],
+        env: &[String],
+        tell: impl Fn(bool, String),
+    ) -> Result<(), LoginError> {
+        if self.stopped() {
+            return Err(LoginError::Other("stopped".into()));
+        }
+        let mut client = Client::connect()?;
+        // SplashOS' greetd uses the PAM service greetd-fingerprint for this
+        let username = &format!("fingerprint:{username}");
+        let mut resp = client.call(&Request::CreateSession { username })?;
+        loop {
+            match resp {
+                Response::Success => break,
+                Response::Error { error_type, description } => {
+                    return Err(fail(&mut client, &error_type, description))
+                }
+                Response::AuthMessage { auth_message_type, auth_message } => {
+                    match auth_message_type.as_str() {
+                        "info" => tell(false, auth_message),
+                        "error" => tell(true, auth_message),
+                        _ => {
+                            client.cancel();
+                            return Err(LoginError::Other(format!("unexpected prompt: {auth_message}")));
+                        }
+                    }
+                    resp = client.call(&Request::PostAuthMessageResponse { response: None })?;
+                }
+            }
+        }
+        if self.state.compare_exchange(WAITING, STARTING, SeqCst, SeqCst).is_err() {
+            client.cancel();
+            return Err(LoginError::Other("stopped".into()));
+        }
+        match client.call(&Request::StartSession { cmd, env })? {
+            Response::Success => Ok(()),
+            Response::Error { error_type, description } => Err(fail(&mut client, &error_type, description)),
+            Response::AuthMessage { .. } => Err(fail(
+                &mut client,
+                "error",
+                "unexpected prompt when starting the session".into(),
+            )),
+        }
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.state.load(SeqCst) == STOPPED
+    }
+
+    /// Stop waiting, and return when greetd is free for another login. False:
+    /// too late, the finger was right and the session is starting. Blocking.
+    pub fn stop(&self) -> bool {
+        if self.state.compare_exchange(WAITING, STOPPED, SeqCst, SeqCst) == Err(STARTING) {
+            return false;
+        }
+        // again and again: the login may only be on its way to greetd
+        for _ in 0..100 {
+            if self.done.load(SeqCst) {
+                break;
+            }
+            if let Ok(mut client) = Client::connect() {
+                client.cancel();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +291,119 @@ mod tests {
         let seen = server.join().unwrap();
         let _ = std::fs::remove_file(path);
         (r, seen)
+    }
+
+    /// A greetd for the finger: one login at a time, waits for a touch until
+    /// `touch` says so or another connection cancels.
+    struct Reader {
+        path: std::path::PathBuf,
+        /// the login being prepared, and what was asked for
+        log: std::sync::Arc<std::sync::Mutex<(Option<usize>, Vec<String>)>>,
+        touch: std::sync::Arc<AtomicBool>,
+    }
+
+    fn reader() -> Reader {
+        let path = std::env::temp_dir().join(format!("splash-greetd-finger-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let r = Reader { path, log: Default::default(), touch: Default::default() };
+        let (log, touch) = (r.log.clone(), r.touch.clone());
+        std::thread::spawn(move || {
+            for (n, s) in listener.incoming().enumerate() {
+                let (mut s, log, touch) = (s.unwrap(), log.clone(), touch.clone());
+                std::thread::spawn(move || {
+                    let mut finger = false;
+                    while let Ok(req) = framed::recv::<serde_json::Value>(&mut s) {
+                        let what = req["type"].as_str().unwrap();
+                        let mut l = log.lock().unwrap();
+                        let reply = match what {
+                            "create_session" => {
+                                let user = req["username"].as_str().unwrap().to_string();
+                                finger = user.starts_with("fingerprint:");
+                                l.1.push(user);
+                                if l.0.is_some() {
+                                    ERR
+                                } else {
+                                    l.0 = Some(n);
+                                    if finger { INFO } else { SECRET }
+                                }
+                            }
+                            "post_auth_message_response" if finger => {
+                                drop(l);
+                                loop {
+                                    std::thread::sleep(std::time::Duration::from_millis(5));
+                                    if log.lock().unwrap().0 != Some(n) {
+                                        break ERR;
+                                    }
+                                    if touch.load(SeqCst) {
+                                        break OK;
+                                    }
+                                }
+                            }
+                            "post_auth_message_response" => OK,
+                            "cancel_session" => {
+                                l.0 = None;
+                                OK
+                            }
+                            other => {
+                                l.1.push(other.into());
+                                OK
+                            }
+                        };
+                        let body = reply.unwrap();
+                        s.write_all(&(body.len() as u32).to_ne_bytes()).unwrap();
+                        s.write_all(body.as_bytes()).unwrap();
+                    }
+                });
+            }
+        });
+        std::env::set_var("GREETD_SOCK", &r.path);
+        r
+    }
+
+    #[test]
+    fn finger() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let r = reader();
+        let cmd = ["splash-session".to_string()];
+        let start = |before: Option<std::sync::Arc<Finger>>| {
+            let finger = std::sync::Arc::new(Finger::default());
+            let (f, cmd) = (finger.clone(), cmd.clone());
+            let (tx, said) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                f.wait(before.as_deref(), "splash", &cmd, &[], move |bad, text| tx.send((bad, text)).unwrap())
+            });
+            (finger, thread, said)
+        };
+
+        // a password while a finger is awaited: the finger makes way
+        let (finger, thread, said) = start(None);
+        assert_eq!(said.recv().unwrap(), (false, "Welcome".to_string()));
+        assert!(finger.stop());
+        assert!(matches!(thread.join().unwrap(), Err(LoginError::Other(_))));
+        assert!(login("splash", "pw", &cmd, &[]).is_ok());
+        assert_eq!(r.log.lock().unwrap().1, ["fingerprint:splash", "splash", "start_session"]);
+        *r.log.lock().unwrap() = Default::default();
+
+        // stopped before it began: greetd is not asked
+        let finger = Finger::default();
+        finger.state.store(STOPPED, SeqCst);
+        assert!(finger.wait(None, "splash", &cmd, &[], |_, _| ()).is_err());
+        assert!(r.log.lock().unwrap().1.is_empty());
+
+        // another user: the new one takes over, and its finger starts the session
+        let (first, one, said) = start(None);
+        said.recv().unwrap();
+        let (second, two, said) = start(Some(first.clone()));
+        said.recv().unwrap();
+        assert!(one.join().unwrap().is_err() && first.stopped() && !second.stopped());
+        r.touch.store(true, SeqCst);
+        assert!(two.join().unwrap().is_ok());
+        assert!(!second.stop(), "too late for a password");
+        assert_eq!(r.log.lock().unwrap().1.last().unwrap(), "start_session");
+
+        std::env::remove_var("GREETD_SOCK");
+        let _ = std::fs::remove_file(&r.path);
     }
 
     #[test]

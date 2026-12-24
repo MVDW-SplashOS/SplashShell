@@ -27,6 +27,8 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const APP_ID: &str = "com.splashos.Greeter";
 
@@ -84,6 +86,8 @@ struct Ui {
     ui_layer: gtk::Overlay,
     user: RefCell<Option<users::User>>,
     busy: Cell<bool>,
+    /// the login that waits for a finger, or did
+    finger: RefCell<Option<Arc<greetd::Finger>>>,
 }
 
 fn build_ui(app: &adw::Application) {
@@ -302,6 +306,7 @@ fn build_ui(app: &adw::Application) {
         wallpaper_watch: RefCell::new(None),
         user: RefCell::new(None),
         busy: Cell::new(false),
+        finger: RefCell::default(),
     });
 
     // user tiles (several users) or straight to the password (one user)
@@ -487,12 +492,92 @@ fn select_user(ui: &Rc<Ui>, user: users::User) {
     ui.entry.set_text("");
     ui.pages.set_visible_child_name("password");
     ui.entry.grab_focus();
+    wait_for_finger(ui, 0);
 }
 
 fn show_users(ui: &Rc<Ui>) {
     ui.entry.set_text("");
     ui.hint.set_text("");
     ui.pages.set_visible_child_name("users");
+    if let Some(finger) = ui.finger.borrow().clone() {
+        gio::spawn_blocking(move || finger.stop());
+    }
+}
+
+/// What the desktop session is started with.
+fn session() -> (Vec<String>, Vec<String>) {
+    let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
+    (strings(SESSION_CMD), strings(SESSION_ENV))
+}
+
+/// Log the selected user in when they touch the fingerprint reader, next to
+/// the password field. Nothing shows without a reader or a known finger.
+/// `tries`: how often there was nothing to wait for, just after booting.
+fn wait_for_finger(ui: &Rc<Ui>, tries: u32) {
+    if demo() {
+        return;
+    }
+    let Some(username) = ui.user.borrow().as_ref().map(|u| u.name.clone()) else {
+        return;
+    };
+    let finger = Arc::new(greetd::Finger::default());
+    let before = ui.finger.replace(Some(finger.clone()));
+    let started = Instant::now();
+    let tell = {
+        let (hint, finger) = (glib::SendWeakRef::from(ui.hint.downgrade()), finger.clone());
+        move |bad: bool, text: String| {
+            let (hint, finger) = (hint.clone(), finger.clone());
+            glib::idle_add_once(move || {
+                let Some(hint) = hint.upgrade().filter(|_| !finger.stopped()) else { return };
+                if bad {
+                    let same = text == "Failed to match fingerprint"; // (PAM's words)
+                    hint.set_text(if same { "Fingerprint not recognized" } else { &text });
+                } else if hint.text().is_empty() {
+                    // (an error stays, PAM asks again right after it)
+                    let how = if text.starts_with("Swipe") { "swipe your finger across" } else { "touch" };
+                    hint.set_text(&format!("Or {how} the fingerprint reader"));
+                }
+            });
+        }
+    };
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let result = {
+            let finger = finger.clone();
+            gio::spawn_blocking(move || {
+                let (cmd, env) = session();
+                finger.wait(before.as_deref(), &username, &cmd, &env, tell)
+            })
+            .await
+            .unwrap_or_else(|_| Err(greetd::LoginError::Other("fingerprint thread died".into())))
+        };
+        let error = match result {
+            Ok(()) => {
+                set_busy(&ui, true);
+                return fade_out_and_quit(&ui);
+            }
+            Err(_) if finger.stopped() => return,
+            Err(greetd::LoginError::Auth(e) | greetd::LoginError::Other(e)) => e,
+        };
+        eprintln!("splash-shell --greeter: no login by fingerprint: {error}");
+        set_busy(&ui, false);
+        ui.hint.set_text("");
+        if error.contains("MAXTRIES") {
+            // until the password was tried
+            ui.hint.set_text("Fingerprint not recognized. Use your password.");
+            return;
+        }
+        // it waited, and for example the computer slept: go on. Otherwise
+        // there is no reader, or only a bit later
+        let waited = started.elapsed() >= Duration::from_secs(3);
+        if waited || tries < 2 {
+            glib::timeout_future(Duration::from_secs(if waited { 1 } else { 5 })).await;
+            let current = ui.finger.borrow().as_ref().is_some_and(|f| Arc::ptr_eq(f, &finger));
+            if current && !finger.stopped() && !ui.busy.get() {
+                wait_for_finger(&ui, if waited { 0 } else { tries + 1 });
+            }
+        }
+    });
 }
 
 fn set_busy(ui: &Ui, busy: bool) {
@@ -526,11 +611,20 @@ fn login(ui: &Rc<Ui>) {
                 Err(greetd::LoginError::Auth("demo".into()))
             }
         } else {
-            let cmd: Vec<String> = SESSION_CMD.iter().map(|s| s.to_string()).collect();
-            let env: Vec<String> = SESSION_ENV.iter().map(|s| s.to_string()).collect();
-            gio::spawn_blocking(move || greetd::login(&username, &password, &cmd, &env))
-                .await
-                .unwrap_or_else(|_| Err(greetd::LoginError::Other("login thread died".into())))
+            let finger = ui.finger.borrow().clone();
+            let login = gio::spawn_blocking(move || {
+                if finger.is_some_and(|f| !f.stop()) {
+                    return None;
+                }
+                let (cmd, env) = session();
+                Some(greetd::login(&username, &password, &cmd, &env))
+            });
+            match login.await {
+                Ok(Some(result)) => result,
+                // a finger was faster; that login finishes by itself
+                Ok(None) => return,
+                Err(_) => Err(greetd::LoginError::Other("login thread died".into())),
+            }
         };
         match result {
             Ok(()) => fade_out_and_quit(&ui),
@@ -549,6 +643,7 @@ fn login(ui: &Rc<Ui>) {
                 }
                 ui.entry.set_text("");
                 ui.entry.grab_focus();
+                wait_for_finger(&ui, 2);
             }
         }
     });
