@@ -14,8 +14,10 @@ const FAVORITES: &[&[&str]] = &[
     SETTINGS,
 ];
 
-/// Ghostty, the SplashOS terminal.
-const TERMINAL: &str = "com.mitchellh.ghostty.desktop";
+const TERMINAL: &str = "com.splashos.Terminal.desktop";
+
+/// The terminal before that, which may still be pinned.
+const OLD_TERMINAL: &str = "com.mitchellh.ghostty.desktop";
 
 /// SplashOS Settings (updates, appearance, ...).
 const SETTINGS: &[&str] = &["com.splashos.Settings.desktop"];
@@ -46,7 +48,16 @@ pub fn user_config() -> std::path::PathBuf {
 
 fn favorite_ids() -> Vec<String> {
     match std::fs::read_to_string(favorites_file()) {
-        Ok(text) => text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
+        Ok(text) => {
+            let mut ids: Vec<String> = Vec::new();
+            for id in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let id = if id == OLD_TERMINAL { TERMINAL } else { id };
+                if !ids.iter().any(|i| i == id) {
+                    ids.push(id.into());
+                }
+            }
+            ids
+        }
         Err(_) => FAVORITES
             .iter()
             .filter_map(|ids| first_installed(ids))
@@ -185,10 +196,10 @@ mod tests {
         let apps = root.join("applications");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&apps).unwrap();
-        desktop(&apps, "com.mitchellh.ghostty", "Name=Ghostty\nKeywords=terminal;tty;pty;\nStartupWMClass=com.mitchellh.ghostty");
+        desktop(&apps, "com.splashos.Terminal", "Name=Terminal\nKeywords=terminal;tty;pty;\nStartupWMClass=com.splashos.Terminal");
         desktop(&apps, "org.example.Editor", "Name=Text Editor\nComment=Write ghostly notes");
         desktop(&apps, "org.example.Ghosts", "Name=Ghosts Prize");
-        desktop(&apps, "org.example.Hidden", "Name=Ghostty Hidden\nNoDisplay=true");
+        desktop(&apps, "org.example.Hidden", "Name=Ghost Hidden\nNoDisplay=true");
         desktop(&apps, "com.splashos.Settings", "Name=Settings\nNoDisplay=true");
         // GLib finds the types of files there, once: other tests read pictures
         gio::content_type_guess(Some("a.png"), &[]);
@@ -196,21 +207,21 @@ mod tests {
         std::env::set_var("XDG_DATA_HOME", root.join("home"));
 
         let names = |v: Vec<gio::AppInfo>| v.iter().map(|a| a.display_name().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(all()), ["Ghosts Prize", "Ghostty", "Text Editor"]);
+        assert_eq!(names(all()), ["Ghosts Prize", "Terminal", "Text Editor"]);
         // prefix > substring > id/keywords/description, then by name
-        assert_eq!(names(search("ghost")), ["Ghosts Prize", "Ghostty", "Text Editor"]);
-        assert_eq!(names(search("host")), ["Ghosts Prize", "Ghostty", "Text Editor"]);
-        assert_eq!(names(search("terminal")), ["Ghostty"]);
+        assert_eq!(names(search("ghost")), ["Ghosts Prize", "Text Editor"]);
+        assert_eq!(names(search("host")), ["Ghosts Prize", "Text Editor"]);
+        assert_eq!(names(search("terminal")), ["Terminal"]);
         assert_eq!(names(search("example")), ["Ghosts Prize", "Text Editor"]);
         assert!(search("  ").is_empty());
         assert!(search("zzz").is_empty());
 
         // the terminal, then Settings (hidden from the grid, still a favorite)
         let favs = favorites();
-        assert_eq!(names(favs.iter().map(|a| a.clone().upcast()).collect()), ["Ghostty", "Settings"]);
+        assert_eq!(names(favs.iter().map(|a| a.clone().upcast()).collect()), ["Terminal", "Settings"]);
         assert_eq!(settings().unwrap().display_name(), "Settings");
         // the first installed alternative wins
-        let pick = first_installed(&["org.example.Missing.desktop", "org.example.Editor.desktop", "com.mitchellh.ghostty.desktop"]);
+        let pick = first_installed(&["org.example.Missing.desktop", "org.example.Editor.desktop", "com.splashos.Terminal.desktop"]);
         assert_eq!(pick.unwrap().display_name(), "Text Editor");
         assert!(first_installed(&["org.example.Missing.desktop"]).is_none());
         // pinning and unpinning, saved in the user's config
@@ -219,18 +230,21 @@ mod tests {
         assert!(!is_favorite(&editor_app));
         set_favorite(&editor_app, true);
         assert!(is_favorite(&editor_app));
-        assert_eq!(names(favorites().iter().map(|a| a.clone().upcast()).collect()), ["Ghostty", "Settings", "Text Editor"]);
+        assert_eq!(names(favorites().iter().map(|a| a.clone().upcast()).collect()), ["Terminal", "Settings", "Text Editor"]);
         let settings_app: gio::AppInfo = favs[1].clone().upcast();
         set_favorite(&settings_app, false);
-        assert_eq!(names(favorites().iter().map(|a| a.clone().upcast()).collect()), ["Ghostty", "Text Editor"]);
+        assert_eq!(names(favorites().iter().map(|a| a.clone().upcast()).collect()), ["Terminal", "Text Editor"]);
+        // the terminal of before, still pinned: ours, once
+        std::fs::write(favorites_file(), format!("{OLD_TERMINAL}\norg.example.Editor.desktop\n{TERMINAL}\n")).unwrap();
+        assert_eq!(favorite_ids(), [TERMINAL, "org.example.Editor.desktop"]);
         std::env::remove_var("XDG_CONFIG_HOME");
         let terminal: gio::AppInfo = favs[0].clone().upcast();
-        assert!(matches(&terminal, "com.mitchellh.ghostty"));
-        assert!(matches(&terminal, "COM.MITCHELLH.GHOSTTY"), "StartupWMClass, any case");
+        assert!(matches(&terminal, "com.splashos.Terminal"));
+        assert!(matches(&terminal, "COM.SPLASHOS.TERMINAL"), "StartupWMClass, any case");
         assert!(!matches(&terminal, "firefox"));
         assert!(!matches(&terminal, ""));
         let editor = all().into_iter().find(|a| a.display_name() == "Text Editor").unwrap();
-        assert!(!matches(&editor, "com.mitchellh.ghostty"), "no StartupWMClass");
+        assert!(!matches(&editor, "com.splashos.Terminal"), "no StartupWMClass");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -42,12 +42,12 @@ QS_WIFI_TILE, QS_WIFI_MORE = (960, 243), (1050, 243)
 # quick settings (Wi-Fi page): HomeNet, Cafe Free, Neighbour:5G
 WIFI_BACK, WIFI_SWITCH = (925, 71), (1254, 71)
 WIFI_ROWS = {"HomeNet": (1050, 130), "Cafe Free": (1050, 185), "Neighbour:5G": (1050, 240)}
-# overview: six favorites (Surf, Files, Media, Store, Ghostty, Settings) +
+# overview: six favorites (Surf, Files, Media, Store, Terminal, Settings) +
 # the app grid button, centered
 # GNOME 47's overview at 1280x800 (src/layout.rs): search 44..80, dash
 # 64px icons in 80px items, 100px tall, 12px off the bottom
 SEARCH = (640, 62)
-DASH = {"Ghostty": (720, 738), "Settings": (800, 738), "Apps": (880, 738)}
+DASH = {"Terminal": (720, 738), "Settings": (800, 738), "Apps": (880, 738)}
 CARD = (640, 384)  # the current workspace's card (y 95..673 without thumbnails)
 # workspace thumbnails (3 workspaces): 42x26 at y 101..127, 6px apart, centered
 THUMBS = [(592, 114), (640, 114), (688, 114)]
@@ -612,20 +612,20 @@ class Suite:
         self.qmp.keys("esc")  # search page -> windows page
         pause(0.8)
         assert self.overview_active()
-        self.qmp.type_text("ghost\n")
-        view = self.wait_view("ghostty")
+        self.qmp.type_text("terminal\n")
+        view = self.wait_view("splashos.terminal")
         wait_for(lambda: not self.overview_active(), 10, 0.5, "launching to close the overview")
         self.stable_screen(20)
-        self.shot("ghostty-from-search")
-        self.facts["ghostty"] = view
+        self.shot("terminal-from-search")
+        self.facts["terminal"] = view
 
     def test_dash_and_running_apps(self):
         """Running favorite: click focuses it. Other running app: after a separator."""
         self._need_desktop()
-        terminal = self.facts.get("ghostty") or self.wait_view("ghostty")
+        terminal = self.facts.get("terminal") or self.wait_view("splashos.terminal")
         self.ensure_overview(True)
-        self.shot("dash-ghostty-running")
-        self.click_until(DASH["Ghostty"], lambda: not self.overview_active(), "the dash to focus Ghostty")
+        self.shot("dash-terminal-running")
+        self.click_until(DASH["Terminal"], lambda: not self.overview_active(), "the dash to focus Terminal")
         # a non-favorite app (fixture): after a separator in the dash
         self.ensure_overview(True)
         self.qmp.type_text("e2e notes\n")
@@ -661,21 +661,21 @@ class Suite:
             self.ensure_overview(False)
 
     def test_terminal_shortcut(self):
-        """Ctrl+Alt+T opens Ghostty, also from inside the overview; Super+Q closes it."""
+        """Ctrl+Alt+T opens Terminal, also from inside the overview; Super+Q closes it."""
         self._need_desktop()
         self.ensure_overview(True)
         before = {v["id"] for v in self.views()}
         self.qmp.keys("ctrl", "alt", "t")
         new = wait_for(lambda: [v for v in self.views() if v["id"] not in before], 45, 1,
-                       "a Ghostty window (the binding must work in the overview)")
+                       "a Terminal window (the binding must work in the overview)")
         view = new[0]
-        assert "ghostty" in view.get("app-id", "").lower(), view.get("app-id")
+        assert "splashos.terminal" in view.get("app-id", "").lower(), view.get("app-id")
         self.ensure_overview(False)
         self.wfipc("window-rules/focus-view", {"id": view["id"]})
         pause(0.5)
         self.qmp.keys("meta_l", "q")
         wait_for(lambda: view["id"] not in {v["id"] for v in self.views()}, 20, 0.5,
-                 "Super+Q to close Ghostty")
+                 "Super+Q to close Terminal")
 
     def test_workspaces(self):
         """A window on a second workspace: dots in the bar, scrolling switches.
@@ -688,11 +688,11 @@ class Suite:
         self.ensure_overview(False)
         self.close_all_views()
         self.qmp.keys("ctrl", "alt", "t")
-        first = self.wait_view("ghostty")
+        first = self.wait_view("splashos.terminal")
         pause(1.0)
         self.qmp.keys("ctrl", "alt", "t")
-        second = wait_for(lambda: next((v for v in self.views() if "ghostty" in v.get("app-id", "").lower()
-                                        and v["id"] != first["id"]), None), 45, 1, "a second Ghostty")
+        second = wait_for(lambda: next((v for v in self.views() if "splashos.terminal" in v.get("app-id", "").lower()
+                                        and v["id"] != first["id"]), None), 45, 1, "a second Terminal")
         pause(1.0)
         self.wfipc("window-rules/focus-view", {"id": second["id"]})
         self.qmp.keys("meta_l", "shift", "pgdn")  # move it one workspace right
@@ -756,16 +756,16 @@ class Suite:
         self.qmp.move(640, 400, W, H)
 
     def _two_workspaces(self):
-        """Two Ghostty windows, the second moved to workspace 2 (3 shown)."""
+        """Two Terminal windows, the second moved to workspace 2 (3 shown)."""
         # from a clean desktop: windows a failed test left would count too
         self.close_all_views()
         wait_for(lambda: self.overview_info().get("count") == 1, 15, 0.5, "a single workspace")
         self.qmp.keys("ctrl", "alt", "t")
-        first = self.wait_view("ghostty")
+        first = self.wait_view("splashos.terminal")
         pause(1.0)
         self.qmp.keys("ctrl", "alt", "t")
-        second = wait_for(lambda: next((v for v in self.views() if "ghostty" in v.get("app-id", "").lower()
-                                        and v["id"] != first["id"]), None), 45, 1, "a second Ghostty")
+        second = wait_for(lambda: next((v for v in self.views() if "splashos.terminal" in v.get("app-id", "").lower()
+                                        and v["id"] != first["id"]), None), 45, 1, "a second Terminal")
         pause(1.0)
         self.wfipc("window-rules/focus-view", {"id": second["id"]})
         self.qmp.keys("meta_l", "shift", "pgdn")
@@ -827,7 +827,7 @@ class Suite:
         favs = "su -s /bin/sh splash -c 'cat ~/.config/splash-shell/favorites 2>/dev/null'"
         # the menu opens above the icon: Open, then Unpin
         self.click(DASH_MENU_SECOND)
-        wait_for(lambda: "Settings" not in self.sh.out(favs) and "ghostty" in self.sh.out(favs), 10, 0.5,
+        wait_for(lambda: "Settings" not in self.sh.out(favs) and "splashos.Terminal" in self.sh.out(favs), 10, 0.5,
                  "Unpin to save the favorites without Settings")
         self.ensure_overview(True)
         after = self.shot("dash-unpinned")
@@ -1124,11 +1124,11 @@ class Suite:
         self.shot("guest2-desktop")
         # a window on workspace 1 and one on workspace 2
         self.qmp.keys("ctrl", "alt", "t")
-        first = self.wait_view("ghostty")
+        first = self.wait_view("splashos.terminal")
         pause(1.0)
         self.qmp.keys("ctrl", "alt", "t")
-        second = wait_for(lambda: next((v for v in self.views() if "ghostty" in v.get("app-id", "").lower()
-                                        and v["id"] != first["id"]), None), 45, 1, "a second Ghostty")
+        second = wait_for(lambda: next((v for v in self.views() if "splashos.terminal" in v.get("app-id", "").lower()
+                                        and v["id"] != first["id"]), None), 45, 1, "a second Terminal")
         pause(1.0)
         self.wfipc("window-rules/focus-view", {"id": second["id"]})
         self.qmp.keys("meta_l", "shift", "pgdn")

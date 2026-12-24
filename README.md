@@ -41,7 +41,7 @@ like GNOME. The same binary is also the login screen
   field, the current workspace as a rounded card on a dark backdrop with
   its windows arranged inside by Wayfire's `scale` plugin, the
   neighbouring workspaces peeking in from the sides (click to switch), and
-  the dash: favorites (Surf, Files, Media, Store, Ghostty, Settings) | running apps | app grid.
+  the dash: favorites (Surf, Files, Media, Store, Terminal, Settings) | running apps | app grid.
   With more than two workspaces a strip of workspace thumbnails sits above
   the card (click one to switch). Scrolling switches workspaces;
   middle-clicking a window closes it. Dash and app grid icons have GNOME's
@@ -49,7 +49,7 @@ like GNOME. The same binary is also the login screen
   kept in `~/.config/splash-shell/favorites`), middle-click opens a new
   window. The app grid is paged sideways like GNOME's (rows x columns picked
   for the screen's shape, page dots).
-  `Ctrl+Alt+T` opens Ghostty. `Super+A` / the grid
+  `Ctrl+Alt+T` opens the Terminal. `Super+A` / the grid
   button: all apps (refreshed when apps are installed or removed). Typing
   searches the apps; Enter launches the first.
 - **Live app icons** - the clock's icon shows the time (hands and all), the
