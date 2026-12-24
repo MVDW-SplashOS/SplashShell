@@ -12,6 +12,7 @@ use crate::mixer::{self, Mixer};
 use crate::notify::{self, Notifications};
 use crate::osd::Osd;
 use crate::qslayout::{Editor, Layout, MENU};
+use crate::tiling;
 use crate::tray::Tray;
 use crate::sources;
 use crate::system::{self, Backlight, Battery, NetState, Network, Power, Volume};
@@ -95,7 +96,7 @@ fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
 
 /// Half as wide as the menu, two next to each other.
 fn is_tile(name: &str) -> bool {
-    matches!(name, "wifi" | "do-not-disturb")
+    matches!(name, "wifi" | "do-not-disturb" | "tiling")
 }
 
 /// Column, row and width of each of `shown`, from top to bottom: two tiles
@@ -249,6 +250,8 @@ impl QuickSettings {
         main.append(&all);
         let dnd_tile = FeatureToggle::new("Do Not Disturb", false);
         dnd_tile.set_icon_name("notifications-disabled-symbolic");
+        let tiling_tile = FeatureToggle::new("Tiling", false);
+        tiling_tile.set_icon_name("view-dual-symbolic");
         let media = Media::new();
         let notes_here = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let slots: Vec<(&'static str, gtk::Box)> = MENU
@@ -262,6 +265,7 @@ impl QuickSettings {
                     "brightness" => bright_row.upcast_ref(),
                     "wifi" => wifi_tile.upcast_ref(),
                     "do-not-disturb" => dnd_tile.upcast_ref(),
+                    "tiling" => tiling_tile.upcast_ref(),
                     _ => notes_here.upcast_ref(),
                 };
                 slot.append(child);
@@ -418,6 +422,11 @@ impl QuickSettings {
                 v.muted = !v.muted;
                 q.show_microphone(Some(v), false);
             }
+        });
+        tiling_tile.connect_toggled(|t| tiling::switch(t.is_active()));
+        tiling::connect_changed(move |on| {
+            tiling_tile.set_active(on);
+            tiling_tile.set_subtitle(if on { "On" } else { "Off" });
         });
         let n = qs.notes.clone();
         dnd_tile.connect_toggled(move |t| n.set_quiet(t.is_active()));

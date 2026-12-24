@@ -1,0 +1,54 @@
+<?xml version="1.0"?>
+<wayfire>
+	<plugin name="splash-tiling">
+		<_short>SplashOS Tiling</_short>
+		<_long>Windows share the screen instead of lying over each other. Settings switches it on, through splash-shell.</_long>
+		<category>Desktop</category>
+		<option name="enabled" type="bool">
+			<_short>Tile the windows</_short>
+			<default>false</default>
+		</option>
+		<option name="gap" type="int">
+			<_short>Room between the windows and around them</_short>
+			<default>8</default>
+			<min>0</min>
+			<max>64</max>
+		</option>
+		<option name="focus_left" type="key">
+			<_short>Go to the window to the left</_short>
+			<default>&lt;super&gt; KEY_LEFT</default>
+		</option>
+		<option name="focus_right" type="key">
+			<_short>Go to the window to the right</_short>
+			<default>&lt;super&gt; KEY_RIGHT</default>
+		</option>
+		<option name="focus_up" type="key">
+			<_short>Go to the window above</_short>
+			<default>&lt;super&gt; KEY_UP</default>
+		</option>
+		<option name="focus_down" type="key">
+			<_short>Go to the window below</_short>
+			<default>&lt;super&gt; KEY_DOWN</default>
+		</option>
+		<option name="move_left" type="key">
+			<_short>Change places with the window to the left</_short>
+			<default>&lt;super&gt; &lt;shift&gt; KEY_LEFT</default>
+		</option>
+		<option name="move_right" type="key">
+			<_short>Change places with the window to the right</_short>
+			<default>&lt;super&gt; &lt;shift&gt; KEY_RIGHT</default>
+		</option>
+		<option name="move_up" type="key">
+			<_short>Change places with the window above</_short>
+			<default>&lt;super&gt; &lt;shift&gt; KEY_UP</default>
+		</option>
+		<option name="move_down" type="key">
+			<_short>Change places with the window below</_short>
+			<default>&lt;super&gt; &lt;shift&gt; KEY_DOWN</default>
+		</option>
+		<option name="toggle" type="key">
+			<_short>Let the window float, or tile it again</_short>
+			<default>&lt;super&gt; KEY_T</default>
+		</option>
+	</plugin>
+</wayfire>

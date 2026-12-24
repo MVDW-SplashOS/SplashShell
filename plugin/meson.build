@@ -39,6 +39,13 @@ shared_module('splash-windows', 'splash-windows.cpp',
   install: true,
   install_dir: plugindir)
 
-test('display-geometry', executable('test-display-geometry', 'test-display-geometry.cpp'))
+shared_module('splash-tiling', 'splash-tiling.cpp',
+  dependencies: [wayfire, wlroots, move_drag],
+  cpp_args: ['-DWLR_USE_UNSTABLE', '-DWAYFIRE_PLUGIN'],
+  install: true,
+  install_dir: plugindir)
 
-install_data('splash-overview.xml', 'splash-displays.xml', 'splash-capture.xml', 'splash-windows.xml', install_dir: metadatadir)
+test('display-geometry', executable('test-display-geometry', 'test-display-geometry.cpp'))
+test('tiling-layout', executable('test-tiling-layout', 'test-tiling-layout.cpp'))
+
+install_data('splash-overview.xml', 'splash-displays.xml', 'splash-capture.xml', 'splash-windows.xml', 'splash-tiling.xml', install_dir: metadatadir)

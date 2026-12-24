@@ -13,13 +13,14 @@ use std::rc::Rc;
 type Known = (&'static str, &'static str, &'static str, bool);
 
 /// The quick settings from top to bottom.
-pub const MENU: [Known; 7] = [
+pub const MENU: [Known; 8] = [
     ("media", "Media Player", "While something plays", true),
     ("volume", "Volume", "", true),
     ("microphone", "Microphone", "Always; otherwise while an app records", false),
     ("brightness", "Brightness", "", true),
     ("wifi", "Wi-Fi", "", true),
     ("do-not-disturb", "Do Not Disturb", "", true),
+    ("tiling", "Tiling", "", true),
     ("notifications", "Notifications", "Here instead of next to the calendar", false),
 ];
 /// The status icons; these keep their place.

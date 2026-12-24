@@ -58,6 +58,7 @@ mod screenshot;
 mod soundtrack;
 mod sources;
 mod system;
+mod tiling;
 mod topbar;
 mod tray;
 mod wallpaper;
@@ -315,6 +316,7 @@ fn start(app: &adw::Application) {
     effects::follow();
     input::follow();
     windows::follow();
+    tiling::follow();
 
     let intro = std::env::var("SPLASH_SHELL_INTRO").is_ok_and(|v| v == "1");
     // apps started from the shell must not inherit it

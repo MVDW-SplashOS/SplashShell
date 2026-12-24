@@ -13,7 +13,7 @@
  *   splash-windows/do {id, action}  "slot" (with "slot": 0-9, as the grid
  *                                   plugin: 5 fills, 0 restores), "center",
  *                                   "place" (with "x", "y", "width",
- *                                   "height" on the monitor), "fullscreen", "above", "sticky",
+ *                                   "height" on the monitor), "fullscreen", "above", "sticky", "tile",
  *                                   "workspace" (with "by"), "output" (with
  *                                   "name")
  */
@@ -33,6 +33,8 @@
 #include <wayfire/plugins/common/shared-core-data.hpp>
 #include <wayfire/plugins/ipc/ipc-helpers.hpp>
 #include <wayfire/plugins/ipc/ipc-method-repository.hpp>
+
+#include "splash-tiling.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -181,6 +183,11 @@ class splash_windows_t : public wf::plugin_interface_t
         event["slot"]   = int(wf::grid::get_slot_from_tiled_edges(view->pending_tiled_edges()));
         event["above"]  = view->has_data("wm-actions-above");
         event["sticky"] = view->sticky;
+        tiling_signal tiling;
+        tiling.view = view;
+        wf::get_core().emit(&tiling);
+        event["tiling"] = tiling.on;
+        event["tiled"]  = tiling.tiled;
         event["workspace"]  = wset->get_view_main_workspace(view).x;
         event["workspaces"] = wset->get_workspace_grid_size().width;
         event["outputs"]    = wf::json_t::array();
@@ -286,6 +293,23 @@ class splash_windows_t : public wf::plugin_interface_t
         auto& wm    = *wf::get_core().default_wm;
         // what this does is not the click on the button
         last.clicked = false;
+        // a tiled window that gets a place by hand is let go; to fill the
+        // screen and to come back from that it need not be
+        const bool by_hand = (action == "center") || (action == "place") ||
+            ((action == "slot") && (wf::ipc::json_get_uint64(data, "slot") % 5));
+        if (by_hand || (action == "tile"))
+        {
+            tiling_signal tiling;
+            tiling.view = view;
+            tiling.what = by_hand ? tiling_signal::FLOAT : tiling_signal::TOGGLE;
+            wf::get_core().emit(&tiling);
+        }
+
+        if (action == "tile")
+        {
+            return wf::ipc::json_ok();
+        }
+
         if (action == "slot")
         {
             const auto slot = wf::ipc::json_get_uint64(data, "slot");

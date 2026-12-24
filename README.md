@@ -108,6 +108,18 @@ like GNOME. The same binary is also the login screen
   Settings › Desktop has which buttons there are and whether maximize opens
   the menu or fills the screen. A double click on the title bar always fills.
   Minimized windows come back with `Alt+Tab` or their icon in the dash.
+- **Tiling** (`src/tiling.rs`, `plugin/splash-tiling.cpp`) - windows share
+  the screen instead of lying over each other: the first has one half, the
+  others share the other half, in more columns when they do not fit (on a
+  standing monitor above and below). Off until switched on in Settings ›
+  Desktop, with the space between them, or in the quick settings. Drag a
+  window over another one and they change places, drag an edge and the others
+  make way. `Super`+arrows go to the window beside, with `Shift` they change
+  places, `Super+T` lets a window float. Dialogs, windows of one size, always
+  on top and on all workspaces float by themselves; a maximized one fills the
+  screen until another is used. Not Wayfire's simple-tile: that forgets its
+  layout whenever the number of workspaces changes, which it does all the time
+  here.
 - **Workspaces** - dynamic like GNOME's (the used ones plus one empty one,
   kept by the plugin). `Super+Page Up/Down`
   or `Ctrl+Alt+Left/Right` switch, in the overview too, with `Shift` the

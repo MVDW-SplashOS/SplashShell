@@ -32,6 +32,29 @@
       ]
     },
     {
+      "title": "Tiling",
+      "description": "Super and an arrow key goes to the window beside, with Shift it changes places. Super+T lets a window float.",
+      "settings": [
+        {
+          "key": "window-tiling",
+          "type": "switch",
+          "title": "Tile Windows",
+          "subtitle": "Windows share the screen instead of lying over each other",
+          "default": false
+        },
+        {
+          "key": "window-gap",
+          "type": "number",
+          "title": "Space Between Windows",
+          "min": 0,
+          "max": 32,
+          "step": 2,
+          "default": 8,
+          "enabled_when": { "window-tiling": true }
+        }
+      ]
+    },
+    {
       "title": "Desktop Icons",
       "settings": [
         {

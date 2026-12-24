@@ -124,6 +124,11 @@ struct Asked {
     sticky: bool,
     workspace: i64,
     workspaces: i64,
+    /// windows are tiled, and this one too
+    #[serde(default)]
+    tiling: bool,
+    #[serde(default)]
+    tiled: bool,
     #[serde(default)]
     outputs: Vec<String>,
 }
@@ -361,6 +366,9 @@ fn content(asked: &Asked, preview: &gtk::Box) -> gtk::Box {
         does("Restore Size", "Super+Down", "slot", json!({ "slot": 0 }));
     }
     menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    if asked.tiling && !asked.above && !asked.sticky {
+        toggle("Floating", !asked.tiled, "tile");
+    }
     toggle("Always on Top", asked.above, "above");
     toggle("On All Workspaces", asked.sticky, "sticky");
 
