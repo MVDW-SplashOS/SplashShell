@@ -914,8 +914,8 @@ impl Overview {
                 arriving::State::Offloaded => &[("restore", "Download"), ("show", "Show in Store"), ("uninstall", "Uninstall…")],
             };
             for (what, label) in wishes {
-                let (this, id) = (self.clone(), id.clone());
-                add(what, label, Box::new(move || this.ask_store(what, &id)));
+                let (this, id, app) = (self.clone(), id.clone(), app.clone());
+                add(what, label, Box::new(move || this.ask_store(what, &id, &app)));
             }
         } else {
             let (this, app) = (self.clone(), app.clone());
@@ -949,9 +949,9 @@ impl Overview {
         if let Some(id) = arriving::from_store(app).filter(|_| away.is_none()) {
             let store = gio::Menu::new();
             for (what, label) in [("offload", "Offload App"), ("uninstall", "Uninstall…")] {
-                let (this, id) = (self.clone(), id.clone());
+                let (this, id, app) = (self.clone(), id.clone(), app.clone());
                 let action = gio::SimpleAction::new(what, None);
-                action.connect_activate(move |_, _| this.ask_store(what, &id));
+                action.connect_activate(move |_, _| this.ask_store(what, &id, &app));
                 actions.add_action(&action);
                 store.append(Some(label), Some(&format!("app.{what}")));
             }
@@ -1064,17 +1064,17 @@ impl Overview {
 
     /// What opens a window of the Store closes the overview; the rest is seen
     /// here.
-    fn ask_store(self: &Rc<Self>, what: &str, id: &str) {
+    fn ask_store(self: &Rc<Self>, what: &str, id: &str, app: &gio::AppInfo) {
         if ["show", "uninstall"].contains(&what) {
             self.close(true);
         }
-        arriving::ask(what, id);
+        arriving::ask(what, id, &app.display_name());
     }
 
     fn launch(self: &Rc<Self>, app: &gio::AppInfo) {
         match arriving::stands_for(app) {
-            Some((id, arriving::State::Offloaded)) => return self.ask_store("restore", &id),
-            Some((id, _)) => return self.ask_store("show", &id),
+            Some((id, arriving::State::Offloaded)) => return self.ask_store("restore", &id, app),
+            Some((id, _)) => return self.ask_store("show", &id, app),
             None => {}
         }
         self.close(true);
@@ -1192,7 +1192,8 @@ mod tests {
         let asked = home.join("asked");
         std::fs::create_dir_all(home.join("bin")).unwrap();
         let store = home.join("bin/splash-store");
-        std::fs::write(&store, format!("#!/bin/sh\necho \"$@\" >> {}\n", asked.display())).unwrap();
+        let works = format!("#!/bin/sh\necho \"$@\" >> {}\n", asked.display());
+        std::fs::write(&store, &works).unwrap();
         std::fs::set_permissions(&store, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         std::env::set_var("PATH", format!("{}:{}", home.join("bin").display(), std::env::var("PATH").unwrap()));
         crate::arriving::add_folders();
@@ -1259,6 +1260,40 @@ mod tests {
         pick("Mail", "app.offload");
         until("asked", || last() == "--offload=org.x.Mail");
         assert!(ov.open.get());
+
+        // what the shell has to say about it
+        const XML: &str = r#"<node><interface name="org.freedesktop.Notifications">
+            <method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/><arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/></method>
+            </interface></node>"#;
+        let said: Rc<RefCell<Vec<String>>> = Rc::default();
+        let bus = app.dbus_connection().unwrap();
+        let s = said.clone();
+        bus.register_object("/org/freedesktop/Notifications", &gio::DBusNodeInfo::for_xml(XML).unwrap().lookup_interface("org.freedesktop.Notifications").unwrap())
+            .method_call(move |_, _, _, _, _, args, call| {
+                s.borrow_mut().push(args.child_value(3).str().unwrap().into());
+                call.return_value(Some(&(1u32,).to_variant()));
+            })
+            .build()
+            .unwrap();
+        let _ = gio::bus_own_name_on_connection(&bus, "org.freedesktop.Notifications", gio::BusNameOwnerFlags::NONE, |_, _| (), |_, _| ());
+        settle(200);
+        // all that went well was not worth a word: an older Store does not
+        // know these options, and without one there is nothing to ask
+        std::fs::write(&store, "#!/bin/sh\necho \"Unknown option $1\" >&2\nexit 1\n").unwrap();
+        pick("Mail", "app.offload");
+        until("said", || said.borrow().last().is_some_and(|t| t == "Mail Was Not Offloaded"));
+        click(&tile("Chess"), 1);
+        until("said", || said.borrow().last().is_some_and(|t| t == "Chess Was Not Downloaded"));
+        std::fs::remove_file(&store).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        std::env::set_var("PATH", home.join("bin"));
+        crate::arriving::ask("offload", "org.x.Mail", "Mail");
+        until("said", || said.borrow().len() == 3);
+        std::env::set_var("PATH", path);
+
+        // that one asks in a window: the overview makes way
+        std::fs::write(&store, works).unwrap();
+        std::fs::set_permissions(&store, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         pick("Mail", "app.uninstall");
         until("asked", || last() == "--uninstall=org.x.Mail");
         assert!(!ov.open.get());

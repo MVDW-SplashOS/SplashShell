@@ -106,11 +106,36 @@ pub fn from_store(app: &gio::AppInfo) -> Option<String> {
     app.downcast_ref::<gio::DesktopAppInfo>()?.string("X-Flatpak").map(String::from).filter(|id| !id.is_empty())
 }
 
-/// Asks the Store to do something with an app.
-pub fn ask(what: &str, id: &str) {
+/// Asks the Store to do something with an app, and says so when it does not:
+/// it has no window of its own then to say it in.
+pub fn ask(what: &str, id: &str, name: &str) {
     let arg = if what == "show" { format!("appstream:{id}") } else { format!("--{what}={id}") };
-    if let Err(e) = gio::Subprocess::newv(&["splash-store".as_ref(), arg.as_ref()], gio::SubprocessFlags::NONE) {
-        eprintln!("splash-shell: the Store did not start: {e}");
+    let store = match gio::Subprocess::newv(&["splash-store".as_ref(), arg.as_ref()], gio::SubprocessFlags::NONE) {
+        Ok(s) => s,
+        Err(e) => return refused(what, name, e.message()),
+    };
+    let (what, name) = (what.to_string(), name.to_string());
+    store.clone().wait_async(gio::Cancellable::NONE, move |r| {
+        // one that was stopped from outside had a reason
+        if r.is_ok() && store.has_exited() && store.exit_status() != 0 {
+            refused(&what, &name, "The Store that is running may be an older one. Close it, or restart the computer, and try again.");
+        }
+    });
+}
+
+fn refused(what: &str, name: &str, why: &str) {
+    eprintln!("splash-shell: the Store did not {what} {name}: {why}");
+    let title = match what {
+        "offload" => format!("{name} Was Not Offloaded"),
+        "restore" => format!("{name} Was Not Downloaded"),
+        "stop" => format!("{name} Was Not Stopped"),
+        "uninstall" => format!("{name} Was Not Uninstalled"),
+        _ => "The Store Did Not Open".into(),
+    };
+    let n = gio::Notification::new(&title);
+    n.set_body(Some(why));
+    if let Some(app) = gio::Application::default() {
+        app.send_notification(Some("store-refused"), &n);
     }
 }
 
