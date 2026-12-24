@@ -1740,8 +1740,20 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         }
     };
 
-    wf::signal::connection_t<wf::view_unmapped_signal> on_view_unmapped = [=] (auto)
+    wf::signal::connection_t<wf::view_unmapped_signal> on_view_unmapped = [=] (wf::view_unmapped_signal *ev)
     {
+        // A window that closes while the overview moves: these are plain
+        // pointers, the next frame would write to a window that is gone.
+        for (auto it = spread_anim.begin(); it != spread_anim.end();)
+        {
+            it = (it->first.get() == ev->view.get()) ? spread_anim.erase(it) : std::next(it);
+        }
+
+        if (focus_on_close.get() == ev->view.get())
+        {
+            focus_on_close = nullptr;
+        }
+
         schedule_normalize();
     };
 
