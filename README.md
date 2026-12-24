@@ -100,7 +100,7 @@ like GNOME. The same binary is also the login screen
   three-finger left/right: switch workspace (`vswipe`); `Super`+scroll
   switches workspaces; `Super+1..9` open (or focus) the dash's apps;
   `Super+V` the notifications and the calendar, `Super+S` the quick settings, `Alt+F2` the
-  search; dragging a window to the top / side edge maximizes / tiles it;
+  search, `Super+P` a login of Passwords, which is typed in the app in use; dragging a window to the top / side edge maximizes / tiles it;
   `Super+Up/Down/Left/Right` maximize, restore, tile.
 - **Window buttons** (`src/windows.rs`) - minimize, maximize and close. A
   click on maximize opens a menu: fill, halves, quarters and center, squares
