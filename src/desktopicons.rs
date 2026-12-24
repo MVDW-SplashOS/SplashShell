@@ -1,5 +1,5 @@
-//! Icons on the desktop: This PC, folders of the user, drives and the trash,
-//! on the primary monitor from the top right down (the widgets start at the
+//! Icons on the desktop: This PC, folders of the user, drives, the trash and
+//! what is in the Desktop folder, on the primary monitor from the top right down (the widgets start at the
 //! left) or where they were dragged to, which is kept in
 //! ~/.config/splash-shell/desktop-icons, one per line: `<column> <row>
 //! <which>` (desk.rs). They make way for widgets. Off until switched on in Settings › Desktop, which
@@ -10,7 +10,8 @@
 //! in its sidebar) are mounted first when they are not yet; their menu
 //! unmounts them. The background has no keyboard, so neither have these.
 
-use crate::apps;
+use crate::newfile::{self, New};
+use crate::{apps, ask};
 use crate::desk::{self, Area, Corner, Grid, Slot};
 use crate::layout::BAR_HEIGHT;
 use crate::system::{debounced, run, run_status};
@@ -31,6 +32,8 @@ const GAP: i32 = 8;
 const SIZE: (i32, i32) = (WIDTH - GAP, HEIGHT - GAP);
 /// A press that moves further than this is a drag.
 const DRAG: f64 = 8.0;
+/// More files than this are not looked at.
+const MOST_FILES: usize = 200;
 
 // ---- settings -------------------------------------------------------------
 
@@ -126,6 +129,14 @@ fn drive(d: &Device, hotplug: bool) -> Option<Drive> {
 enum Target {
     Uri(String),
     Drive(Drive),
+    File(File),
+}
+
+/// Something in the Desktop folder.
+#[derive(Clone, Debug, PartialEq)]
+struct File {
+    path: PathBuf,
+    kind: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,6 +145,36 @@ struct Icon {
     icon: &'static str,
     target: Target,
 }
+
+/// The Desktop folder.
+fn desktop_dir() -> PathBuf {
+    let home = glib::home_dir();
+    // one that is not set up is the home folder itself
+    glib::user_special_dir(glib::UserDirectory::Desktop).filter(|d| *d != home).unwrap_or_else(|| home.join("Desktop"))
+}
+
+/// What is in it: folders first, then by name.
+fn files(dir: &Path) -> Vec<Icon> {
+    let all = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let mut all: Vec<_> = all
+        .filter_map(|path| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let ask = |flags| gio::File::for_path(&path).query_info("standard::name,standard::content-type", flags, gio::Cancellable::NONE).ok();
+            if name.starts_with('.') || name.ends_with('~') {
+                return None;
+            }
+            // a broken link is there too
+            let info = ask(gio::FileQueryInfoFlags::NONE).or_else(|| ask(gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS))?;
+            let kind = newfile::content_type(&info).unwrap_or_default();
+            Some((kind != FOLDER, glib::FilenameCollationKey::from(name.as_str()), Icon { name, icon: "", target: Target::File(File { path, kind }) }))
+        })
+        .take(MOST_FILES)
+        .collect();
+    all.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    all.into_iter().map(|(_, _, icon)| icon).collect()
+}
+
+const FOLDER: &str = "inode/directory";
 
 type Place = (&'static str, &'static str, glib::UserDirectory, &'static str);
 
@@ -205,12 +246,17 @@ fn write(kept: &Kept) -> String {
     kept.iter().map(|(key, slot)| format!("{} {} {key}\n", slot.col, slot.row)).collect()
 }
 
+fn key(path: &Path) -> String {
+    gio::File::for_path(path).uri().into()
+}
+
 /// What each is called in the file. A drive has another device each time.
 fn keys(icons: &[Icon]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for icon in icons {
         let key = match &icon.target {
             Target::Uri(uri) => uri.clone(),
+            Target::File(f) => key(&f.path),
             Target::Drive(d) => format!("drive:{}", d.name.replace(char::is_control, " ")),
         };
         let same = (2..).map(|n| format!("{key}#{n}"));
@@ -268,6 +314,10 @@ pub struct DesktopIcons {
     widgets: RefCell<Vec<Area>>,
     /// where the user put them, also those that are not there now
     kept: RefCell<Kept>,
+    /// where the others are, so that one more or less moves none of them
+    found: RefCell<Kept>,
+    /// follows the Desktop folder, once there is one
+    folder: RefCell<Option<gio::FileMonitor>>,
     on: RefCell<Vec<String>>,
     drives: RefCell<Vec<Drive>>,
     shown: RefCell<Vec<Shown>>,
@@ -287,6 +337,8 @@ impl DesktopIcons {
             screen: Cell::new((0, 0)),
             widgets: RefCell::default(),
             kept: RefCell::new(parse(&std::fs::read_to_string(places_path()).unwrap_or_default())),
+            found: RefCell::default(),
+            folder: RefCell::default(),
             on: RefCell::default(),
             drives: RefCell::default(),
             shown: RefCell::default(),
@@ -303,6 +355,11 @@ impl DesktopIcons {
         });
         let weak = Rc::downgrade(&this);
         this.watch(&trash(), move || {
+            let Some(this) = weak.upgrade() else { return };
+            this.show();
+        });
+        let weak = Rc::downgrade(&this);
+        this.watch(&desktop_dir(), move || {
             let Some(this) = weak.upgrade() else { return };
             this.show();
         });
@@ -432,8 +489,22 @@ impl DesktopIcons {
         let Some(over) = self.over.borrow().clone() else { return };
         let full = std::fs::read_dir(trash()).is_ok_and(|mut d| d.next().is_some());
         let wanted = icons(&self.on.borrow(), &glib::home_dir(), glib::user_special_dir, &self.drives.borrow(), full);
+        let mut wanted = wanted;
+        if self.shows_files() {
+            let dir = desktop_dir();
+            self.follow_folder(&dir);
+            wanted.extend(files(&dir));
+        }
         let (grid, keys) = (grid(self.screen.get()), keys(&wanted));
-        let slots = arrange(&keys, &self.kept.borrow(), &grid, &self.widgets.borrow());
+        let slots = {
+            let (kept, mut found) = (self.kept.borrow(), self.found.borrow_mut());
+            let is_kept = |key: &String| kept.iter().any(|(k, _)| k == key);
+            found.retain(|(key, _)| keys.contains(key) && !is_kept(key));
+            let slots = arrange(&keys, &[&kept[..], &found].concat(), &grid, &self.widgets.borrow());
+            let new: Kept = keys.iter().zip(&slots).filter_map(|(k, s)| Some((k.clone(), (*s)?))).filter(|(k, _)| !is_kept(k) && !found.iter().any(|(f, _)| f == k)).collect();
+            found.extend(new);
+            slots
+        };
         let wanted: Vec<_> = wanted.into_iter().zip(keys).zip(slots).filter_map(|((icon, key), slot)| Some((icon, key, slot?))).collect();
         if self.shown.borrow().iter().map(|s| (&s.icon, s.slot)).eq(wanted.iter().map(|(icon, _, slot)| (icon, *slot))) {
             return;
@@ -450,9 +521,126 @@ impl DesktopIcons {
         self.set_opacity(self.opacity.get());
     }
 
+    /// Are the files of the user on the desktop?
+    pub fn shows_files(&self) -> bool {
+        let on = self.on.borrow();
+        ["desktop-icons", "desktop-files"].iter().all(|k| on.iter().any(|o| o == k))
+    }
+
+    /// What `watch` follows is only the folder itself while it was not there.
+    fn follow_folder(self: &Rc<Self>, dir: &Path) {
+        if self.folder.borrow().is_some() && dir.is_dir() {
+            return;
+        }
+        let monitor = Some(dir).filter(|d| d.is_dir()).and_then(|d| gio::File::for_path(d).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE).ok());
+        let weak = Rc::downgrade(self);
+        let changed = debounced(200, move || {
+            let Some(this) = weak.upgrade() else { return };
+            this.show();
+        });
+        if let Some(m) = &monitor {
+            m.connect_changed(move |_, _, _, _| changed());
+        }
+        self.folder.replace(monitor);
+    }
+
+    // ---- making files -----------------------------------------------------------------
+
+    /// What an item of the menu "New File" says (newfile.rs), near `at`.
+    pub fn create(self: &Rc<Self>, what: &str, at: (f64, f64)) {
+        if what == newfile::TEMPLATES {
+            let Some(dir) = newfile::templates() else { return };
+            return match std::fs::create_dir_all(&dir) {
+                Ok(()) => open(&gio::File::for_path(dir).uri()),
+                Err(e) => tell("The Folder Cannot Be Opened", &dir.to_string_lossy(), &e.to_string()),
+            };
+        }
+        let Some(new) = New::parse(what) else { return };
+        let dir = desktop_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return tell("The Desktop Folder Cannot Be Made", &dir.to_string_lossy(), &e.to_string());
+        }
+        let name = ask::free_name(&dir.join(new.name())).file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let (this, title) = (self.clone(), new.title());
+        ask::name(title, "C_reate", &dir.clone(), &name, None, move |name| {
+            let to = dir.join(&name);
+            glib::spawn_future_local(async move {
+                let path = to.clone();
+                // a template can be large
+                match gio::spawn_blocking(move || new.make(&path)).await {
+                    Ok(Ok(())) => this.put_file(&to, at),
+                    Ok(Err(e)) => tell("The File Was Not Made", &name, &e.to_string()),
+                    Err(_) => tell("The File Was Not Made", &name, ""),
+                }
+            });
+        });
+    }
+
+    /// A new file goes where the menu was.
+    fn put_file(self: &Rc<Self>, path: &Path, (x, y): (f64, f64)) {
+        let (grid, key) = (grid(self.screen.get()), key(path));
+        let mut taken = self.widgets.borrow().clone();
+        // it can be there already, somewhere else
+        taken.extend(self.shown.borrow().iter().filter(|s| s.key != key).map(|s| grid.place(s.slot, SIZE)));
+        if let Some(slot) = grid.nearest(SIZE, (x - SIZE.0 as f64 / 2.0, y - SIZE.1 as f64 / 2.0), &taken) {
+            self.kept.borrow_mut().retain(|(k, _)| *k != key);
+            self.kept.borrow_mut().push((key, slot));
+            self.save();
+        }
+        self.show();
+    }
+
+    fn rename(self: &Rc<Self>, file: &File) {
+        let (Some(dir), Some(old)) = (file.path.parent().map(Path::to_path_buf), file.path.file_name().map(|n| n.to_string_lossy().into_owned())) else { return };
+        let (this, from, was) = (self.clone(), file.path.clone(), old.clone());
+        ask::name("Rename", "_Rename", &dir.clone(), &old, Some(&old), move |name| {
+            let to = dir.join(&name);
+            if to == from {
+                return;
+            }
+            let flags = gio::FileCopyFlags::NOFOLLOW_SYMLINKS | gio::FileCopyFlags::NO_FALLBACK_FOR_MOVE;
+            if let Err(e) = gio::File::for_path(&from).move_(&gio::File::for_path(&to), flags, gio::Cancellable::NONE, None) {
+                return tell("The Name Did Not Change", &was, e.message());
+            }
+            // it stays where it is
+            for places in [&this.kept, &this.found] {
+                places.borrow_mut().iter_mut().filter(|(k, _)| *k == key(&from)).for_each(|(k, _)| *k = key(&to));
+            }
+            this.save();
+            this.show();
+        });
+    }
+
+    fn trash(self: &Rc<Self>, file: &File) {
+        let (this, path) = (self.clone(), file.path.clone());
+        glib::spawn_future_local(async move {
+            if let Err(e) = gio::File::for_path(&path).trash_future(glib::Priority::DEFAULT).await {
+                tell("Not Moved to the Trash", &path.file_name().unwrap_or_default().to_string_lossy(), e.message());
+            }
+            this.show();
+        });
+    }
+
+    /// Without files that are gone from the desktop.
+    fn save(&self) {
+        let dir = desktop_dir();
+        let gone = |key: &str| gio::File::for_uri(key).path().is_some_and(|p| p.parent() == Some(&dir) && p.symlink_metadata().is_err());
+        let mut kept = self.kept.borrow_mut();
+        kept.retain(|(key, _)| !key.starts_with("file:") || !gone(key));
+        crate::widgets::save(&places_path(), &write(&kept));
+    }
+
     fn tile(self: &Rc<Self>, icon: &Icon) -> gtk::Box {
-        let image = gtk::Image::builder().icon_name(icon.icon).pixel_size(64).build();
-        let label = gtk::Label::builder().label(&icon.name).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(12).build();
+        let image = gtk::Image::builder().pixel_size(64).build();
+        // as wide as the tile, whatever the name
+        let label = gtk::Label::builder().label(&icon.name).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).tooltip_text(&icon.name).build();
+        if let Target::File(f) = &icon.target {
+            image.set_from_gicon(&gio::content_type_get_icon(&f.kind));
+            // what it ends in is worth seeing
+            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        } else {
+            image.set_icon_name(Some(icon.icon));
+        }
         let tile = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
@@ -554,9 +742,9 @@ impl DesktopIcons {
                     None => kept.push((s.key.clone(), if i == held { slot } else { s.slot })),
                 }
             }
-            crate::widgets::save(&places_path(), &write(&kept));
             shown[held].slot = slot;
         }
+        self.save();
         tile.remove_css_class("held");
         put(tile, grid(self.screen.get()).place(slot, SIZE));
         self.show();
@@ -565,6 +753,7 @@ impl DesktopIcons {
     fn open(self: &Rc<Self>, icon: &Icon) {
         match &icon.target {
             Target::Uri(uri) => open(uri),
+            Target::File(f) => open_file(f),
             Target::Drive(d) => match &d.mount {
                 Some(mount) => open(&gio::File::for_path(mount).uri()),
                 None => self.mount(d),
@@ -586,31 +775,35 @@ impl DesktopIcons {
             let (this, d) = (self.clone(), d.clone());
             add("unmount", "Unmount", Box::new(move || this.unmount(&d)));
         }
+        if let Target::File(f) = &icon.target {
+            let (this, file) = (self.clone(), f.clone());
+            add("rename", "Rename…", Box::new(move || this.rename(&file)));
+            let (this, file) = (self.clone(), f.clone());
+            add("trash", "Move to Trash", Box::new(move || this.trash(&file)));
+        }
         add("settings", "Desktop Settings…", Box::new(settings));
         let popover = gtk::PopoverMenu::from_model(Some(&menu));
         popover.insert_action_group("icon", Some(&actions));
         popover.add_css_class("dash-menu");
         self.close_menu();
-        popover.set_parent(tile);
-        // after its action ran, hence the idle
+        // not on the icon, which can go before the menu
+        let (Some(over), Some(parent)) = (self.over.borrow().clone(), tile.parent()) else { return };
+        let Some(at) = tile.compute_bounds(&parent) else { return };
+        popover.set_parent(&over);
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(at.x() as i32, at.y() as i32, at.width() as i32, at.height() as i32)));
         let weak = Rc::downgrade(self);
         popover.connect_closed(move |p| {
-            let (p, weak) = (p.clone(), weak.clone());
-            glib::idle_add_local_once(move || {
-                let Some(this) = weak.upgrade().filter(|this| this.menu.borrow().as_ref() == Some(&p)) else { return };
-                this.close_menu();
-            });
+            let Some(this) = weak.upgrade().filter(|this| this.menu.borrow().as_ref() == Some(p)) else { return };
+            this.close_menu();
         });
         self.menu.replace(Some(popover.clone()));
         popover.popup();
     }
 
-    /// It has to leave its icon before that goes.
     fn close_menu(&self) {
-        if let Some(menu) = self.menu.take() {
-            menu.popdown();
-            menu.unparent();
-        }
+        // no longer borrowed when it says that it closed
+        let menu = self.menu.take();
+        menu.into_iter().for_each(desk::retire);
     }
 }
 
@@ -629,6 +822,23 @@ pub fn settings() {
     let command = gio::AppInfo::create_from_commandline("splash-settings desktop", None, gio::AppInfoCreateFlags::NONE);
     if let Err(e) = command.and_then(|c| c.launch(&[], context.as_ref())) {
         eprintln!("splash-shell: cannot open the settings: {e}");
+    }
+}
+
+/// With its app. Programs are not started, only opened as the files they
+/// are, as in Files.
+fn open_file(file: &File) {
+    let target = gio::File::for_path(&file.path);
+    if file.kind == FOLDER {
+        return open(&target.uri());
+    }
+    let context = gdk::Display::default().map(|d| d.app_launch_context());
+    let result = match gio::AppInfo::default_for_type(&file.kind, false) {
+        Some(app) => app.launch(&[target], context.as_ref()).map_err(|e| e.to_string()),
+        None => Err("No installed app opens this kind of file.".into()),
+    };
+    if let Err(e) = result {
+        tell("The File Cannot Be Opened", &file.path.file_name().unwrap_or_default().to_string_lossy(), &e);
     }
 }
 
@@ -661,10 +871,10 @@ mod tests {
         let file = std::env::temp_dir().join(format!("splash-desktop-{}.json", std::process::id()));
         let on = switched_on(&file);
         assert!(!on.contains(&"desktop-icons".into()), "off at first");
-        assert_eq!(on, ["desktop-this-pc", "desktop-home", "desktop-documents", "desktop-trash", "desktop-drives"]);
+        assert_eq!(on, ["desktop-files", "desktop-this-pc", "desktop-home", "desktop-documents", "desktop-trash", "desktop-drives"]);
         // "yes" is not a switch
         std::fs::write(&file, r#"{"desktop-icons": true, "desktop-home": false, "desktop-music": true, "desktop-trash": "yes", "other": true}"#).unwrap();
-        assert_eq!(switched_on(&file), ["desktop-icons", "desktop-this-pc", "desktop-documents", "desktop-music", "desktop-trash", "desktop-drives"]);
+        assert_eq!(switched_on(&file), ["desktop-icons", "desktop-files", "desktop-this-pc", "desktop-documents", "desktop-music", "desktop-trash", "desktop-drives"]);
         std::fs::remove_file(file).unwrap();
         // every folder has its switch
         assert!(FOLDERS.iter().all(|f| DECLARED.contains(&format!("\"{}\"", f.0))));
@@ -721,6 +931,29 @@ mod tests {
         assert_eq!(names("icons trash", &[], false), list(&[("Trash", "user-trash")]));
         assert_eq!(icons(&on("icons this-pc"), &home, dir, &[], false)[0].target, Target::Uri("file:///".into()));
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn files_of_the_user() {
+        let dir = std::env::temp_dir().join(format!("splash-desktop-files-{}", std::process::id()));
+        assert_eq!(files(&dir), []);
+        for d in ["b folder", "A folder", ".git"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        for (f, text) in [("note 10.txt", "x"), ("note 2.txt", ""), (".hidden", ""), ("old.txt~", "")] {
+            std::fs::write(dir.join(f), text).unwrap();
+        }
+        std::os::unix::fs::symlink("/nowhere", dir.join("lost")).unwrap();
+        let all = files(&dir);
+        assert_eq!(all.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["A folder", "b folder", "lost", "note 2.txt", "note 10.txt"]);
+        let kind = |n: usize| match &all[n].target {
+            Target::File(f) => f.kind.as_str(),
+            _ => panic!(),
+        };
+        // one without a byte in it is a text too
+        assert_eq!((kind(0), kind(3), kind(4)), (FOLDER, "text/plain", "text/plain"));
+        assert!(keys(&all)[0].ends_with("/A%20folder"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

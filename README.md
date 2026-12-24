@@ -74,13 +74,19 @@ like GNOME. The same binary is also the login screen
   Wayfire: its animations stop, its blur plugin is unloaded. Off, it gets the
   options of `wayfire.ini` back.
 - **Desktop icons** (`src/desktopicons.rs`) - This PC, Home, Documents and
-  the other folders, drives and the trash, off until switched on in
+  the other folders, drives, the trash and what is in the Desktop folder, off
+  until switched on in
   Settings › Desktop. `data/settings/com.splashos.Shell.json` declares the
   switches (installed in `share/splashos/settings`), Settings writes them to
   `~/.config/splashos/settings/com.splashos.Shell.json`. A double click opens
   one in the file manager; a drive is mounted first (`udisksctl`), its menu
   unmounts it. They can be dragged, keep their place, and make way for
   widgets.
+- **New files** (`src/newfile.rs`, the same file as in SplashFiles) - a right
+  click on the desktop makes a folder, an empty text file, document or file,
+  or a copy of a template: whatever is in `~/Templates` (`XDG_TEMPLATES_DIR`),
+  with a menu for each folder in there. Files on the desktop open with their
+  app and can be renamed and moved to the trash.
 - **Widgets** (`src/widgets.rs`) - the same script can draw widgets on the
   desktop: right-click the desktop, Add Widget. Drag one to move it: an
   outline shows where it goes. The grid (`src/desk.rs`, also for the desktop

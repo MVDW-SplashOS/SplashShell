@@ -39,6 +39,14 @@
           "type": "switch",
           "title": "Show Icons on the Desktop",
           "default": false
+        },
+        {
+          "key": "desktop-files",
+          "type": "switch",
+          "title": "Files and Folders",
+          "subtitle": "What is in the Desktop folder; right-click the desktop to make new ones",
+          "default": true,
+          "enabled_when": { "desktop-icons": true }
         }
       ]
     },

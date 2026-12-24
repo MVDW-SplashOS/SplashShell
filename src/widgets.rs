@@ -9,11 +9,12 @@
 //! ~/.config/splash-shell/widgets, one per line: `<desktop id> <size>
 //! <column> <row>`, where -1 is the last column or row (desk.rs).
 
+use crate::desktopicons::DesktopIcons;
 use crate::desk::{Area, Corner, Grid, Slot};
 use crate::iconscript::{self, Action, Surface};
 use crate::layout::BAR_HEIGHT;
 use crate::liveicon::{self, Actions};
-use crate::{apps, desk, sources};
+use crate::{apps, desk, newfile, sources};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use std::cell::{Cell, RefCell};
@@ -111,6 +112,8 @@ pub struct Widgets {
     /// asking for frames
     covered: Rc<Cell<bool>>,
     on_shown: RefCell<Option<Box<dyn Fn(Vec<Area>)>>>,
+    /// for the menu of the desktop
+    icons: RefCell<std::rc::Weak<DesktopIcons>>,
     menu: RefCell<Option<gtk::PopoverMenu>>,
     chooser: RefCell<Option<adw::Window>>,
     _apps: gio::AppInfoMonitor,
@@ -126,6 +129,7 @@ impl Widgets {
             shown: RefCell::default(),
             covered: Rc::default(),
             on_shown: RefCell::default(),
+            icons: RefCell::default(),
             menu: RefCell::default(),
             chooser: RefCell::default(),
             _apps: gio::AppInfoMonitor::get(),
@@ -168,6 +172,11 @@ impl Widgets {
     /// Call `f` with where they are, whenever that changes.
     pub fn connect_shown(&self, f: impl Fn(Vec<Area>) + 'static) {
         self.on_shown.replace(Some(Box::new(f)));
+    }
+
+    /// The files on the desktop are made in the menu here.
+    pub fn set_icons(&self, icons: &Rc<DesktopIcons>) {
+        self.icons.replace(Rc::downgrade(icons));
     }
 
     fn grid(&self) -> Grid {
@@ -366,9 +375,25 @@ impl Widgets {
                 }
             }));
         } else {
-            menu.append(Some("Add Widget…"), Some("widget.add"));
+            // only where they would be seen
+            if let Some(icons) = self.icons.borrow().upgrade().filter(|i| i.shows_files()) {
+                let new = gio::Menu::new();
+                new.append(Some("New Folder…"), Some("widget.new::folder"));
+                new.append_submenu(Some("New File"), &newfile::menu("widget.new", newfile::templates().as_deref()));
+                menu.append_section(None, &new);
+                let action = gio::SimpleAction::new("new", Some(glib::VariantTy::STRING));
+                action.connect_activate(move |_, what| {
+                    if let Some(what) = what.and_then(|w| w.str()) {
+                        icons.create(what, (x, y));
+                    }
+                });
+                actions.add_action(&action);
+            }
+            let ours = gio::Menu::new();
+            ours.append(Some("Add Widget…"), Some("widget.add"));
             add("add", Box::new(|this| this.choose()));
-            menu.append(Some("Desktop Settings…"), Some("widget.settings"));
+            ours.append(Some("Desktop Settings…"), Some("widget.settings"));
+            menu.append_section(None, &ours);
             add("settings", Box::new(|_| crate::desktopicons::settings()));
         }
         let popover = gtk::PopoverMenu::from_model(Some(&menu));
@@ -379,26 +404,20 @@ impl Widgets {
         popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         self.close_menu();
         popover.set_parent(&self.layer);
-        // after its action ran, hence the idle
         let weak = Rc::downgrade(self);
         popover.connect_closed(move |p| {
-            let (p, weak) = (p.clone(), weak.clone());
-            glib::idle_add_local_once(move || {
-                if let Some(this) = weak.upgrade().filter(|this| this.menu.borrow().as_ref() == Some(&p)) {
-                    this.close_menu();
-                }
-            });
+            if let Some(this) = weak.upgrade().filter(|this| this.menu.borrow().as_ref() == Some(p)) {
+                this.close_menu();
+            }
         });
         self.menu.replace(Some(popover.clone()));
         popover.popup();
     }
 
     fn close_menu(&self) {
-        let Some(menu) = self.menu.take() else { return };
-        menu.popdown();
-        if menu.parent().is_some() {
-            menu.unparent();
-        }
+        // no longer borrowed when it says that it closed
+        let menu = self.menu.take();
+        menu.into_iter().for_each(desk::retire);
     }
 
     /// Where it is, or in the nearest place where the new size fits.

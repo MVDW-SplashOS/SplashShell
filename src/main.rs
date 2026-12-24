@@ -26,6 +26,7 @@ mod background;
 mod capture;
 #[cfg(feature = "coverage")]
 mod coverage;
+mod ask;
 mod desk;
 mod desktopicons;
 mod effects;
@@ -43,6 +44,7 @@ mod media;
 mod markup;
 mod mixer;
 mod motion;
+mod newfile;
 mod notify;
 mod osd;
 mod overview;
@@ -363,6 +365,7 @@ fn start(app: &adw::Application) {
         // the icons make way for the widgets
         let icons = shell.icons.clone();
         shell.widgets.connect_shown(move |areas| icons.set_widgets(areas));
+        shell.widgets.set_icons(&shell.icons);
     }
     shell.apply_layout();
     shell.watch_geometry(&monitors);

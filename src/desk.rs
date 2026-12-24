@@ -110,6 +110,18 @@ pub fn outline(small: bool) -> gtk::Box {
     outline
 }
 
+/// Close a menu, and take it off its parent when nothing asks for it any
+/// more: when the pointer was over it, GTK looks for its surface at the next
+/// layout, and crashes when that is gone already.
+pub fn retire(menu: gtk::PopoverMenu) {
+    menu.popdown();
+    gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+        if menu.parent().is_some() {
+            menu.unparent();
+        }
+    });
+}
+
 /// A place in a file: far more than there are on any screen is a mistake.
 pub fn parse(col: &str, row: &str) -> Option<Slot> {
     let n = |s: &str| s.parse::<i32>().ok().filter(|n| (-1000..1000).contains(n));
