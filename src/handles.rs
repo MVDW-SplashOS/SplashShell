@@ -37,6 +37,9 @@ const WINDOWS: [u32; 5] = [2, 16, 19, 23, 69];
 /// The surface of one point, and what is drawn of it.
 const SIZE: i32 = 32;
 const DROP: i32 = 20;
+/// The point that is held, while the other one follows the hand. Not 0: GTK does
+/// not draw a window without anything in it, and the point would stay there.
+const UNSEEN: f64 = 0.005;
 /// How long a call to an app may take.
 const PATIENCE: i32 = 1500;
 
@@ -689,7 +692,7 @@ impl Handles {
         self.drag.replace(Some(Drag { which, from: (x.into(), f64::from(line.y) + f64::from(line.h) / 2.0), next: None, busy: false, over: false }));
         let (point, ghost) = if which == End::First { (&self.first, &self.ghosts.0) } else { (&self.last, &self.ghosts.1) };
         ghost.place(&s.monitor, corner(which, s.front.x + x, s.front.y + line.y + line.h));
-        point.drop.set_opacity(0.0);
+        point.drop.set_opacity(UNSEEN);
     }
 
     fn drag_to(self: &Rc<Self>, dx: f64, dy: f64) {
