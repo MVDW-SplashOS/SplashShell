@@ -208,11 +208,18 @@ pub mod overview {
     }
 
     /// The overview's backdrop: the blurred wallpaper (a PNG), tinted.
+    /// Wayfire drops a call whose caller stopped waiting, and right after
+    /// logging in on a slow computer it is busy for longer than that: then
+    /// the overview would stay plain all session, so ask again.
     pub fn set_backdrop(path: &std::path::Path, tint: [f64; 4]) {
-        call(
-            "splash-overview/set-backdrop",
-            json!({ "path": path.to_string_lossy(), "tint": tint }),
-        );
+        backdrop(path.to_path_buf(), tint, 10);
+    }
+
+    fn backdrop(path: std::path::PathBuf, tint: [f64; 4], tries: u32) {
+        let data = json!({ "path": path.to_string_lossy(), "tint": tint });
+        if call("splash-overview/set-backdrop", data).is_none() && tries > 1 {
+            gtk::glib::timeout_add_seconds_local_once(3, move || backdrop(path, tint, tries - 1));
+        }
     }
 }
 
