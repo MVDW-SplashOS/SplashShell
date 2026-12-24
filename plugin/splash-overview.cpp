@@ -470,7 +470,10 @@ class card_wall_node_t : public wf::scene::node_t
             for (size_t i = 0; i < self->streams.size(); i++)
             {
                 auto r = self->ws_rect(i);
-                if (!(self->state->viewport & r))
+                // one that is only visible as a thumbnail waits until the
+                // overview is open
+                if (!(self->state->viewport & r) &&
+                    (self->state->thumbs.empty() || (self->state->progress < 1)))
                 {
                     continue;
                 }
@@ -762,11 +765,18 @@ class card_wall_node_t : public wf::scene::node_t
 struct spread_t
 {
     double scale = 1, tx = 0, ty = 0;
+    double alpha = 1;
+
+    bool operator ==(const spread_t& o) const
+    {
+        return (std::abs(scale - o.scale) < 1e-4) && (std::abs(tx - o.tx) < 0.01) &&
+               (std::abs(ty - o.ty) < 0.01) && (std::abs(alpha - o.alpha) < 1e-3);
+    }
 };
 
 static spread_t lerp_spread(spread_t a, spread_t b, double t)
 {
-    return {lerp(a.scale, b.scale, t), lerp(a.tx, b.tx, t), lerp(a.ty, b.ty, t)};
+    return {lerp(a.scale, b.scale, t), lerp(a.tx, b.tx, t), lerp(a.ty, b.ty, t), lerp(a.alpha, b.alpha, t)};
 }
 
 /* GNOME-like spread: the windows in a grid inside `area`, each scaled down
@@ -831,6 +841,26 @@ static std::map<wayfire_toplevel_view, spread_t> compute_spread(
     return result;
 }
 
+/* A dragged window, as in GNOME Shell: at most this long on its longest side
+ * and see-through, so that the workspaces below it stay visible. */
+static constexpr double DRAG_SIZE  = 256;
+static constexpr double DRAG_ALPHA = 100.0 / 255;
+
+/* What a drag looked like when it was let go (the drag may end on another
+ * output than it began): from there the window glides to its place. */
+struct dropped_t
+{
+    wf::geometry_t box{0, 0, 0, 0}; // output-layout coordinates
+    double alpha   = 1;
+    bool cancelled = false; // the overview closes: back to where it was
+};
+
+static dropped_t& shared_drop()
+{
+    static dropped_t drop;
+    return drop;
+}
+
 /* ---- the per-output plugin --------------------------------------------------- */
 
 class splash_overview_t : public wf::per_output_plugin_instance_t,
@@ -865,6 +895,8 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
     bool button_pressed = false;
     wf::pointf_t press_position;
     wayfire_toplevel_view focus_on_close = nullptr;
+    bool own_switch   = false; // we change the workspace ourselves
+    double drag_start = 1;     // the dragged window's scale when it was grabbed
 
     // animation: viewport, progress and window spread go from *_from to *_to
     static constexpr double MAX_FRAME_MS = 34.0;
@@ -1062,14 +1094,21 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         return result;
     }
 
+    /* the windows of every workspace spread out, each on its own card */
     std::map<wayfire_toplevel_view, spread_t> spread_targets()
     {
         auto size = output->get_screen_size();
-        wf::geometry_t area = {
-            std::floor(size.width * 0.04), std::floor(size.height * 0.05),
-            std::floor(size.width * 0.92), std::floor(size.height * 0.90),
-        };
-        return compute_spread(views_on(current_ws()), area);
+        std::map<wayfire_toplevel_view, spread_t> result;
+        for (int i = 0; i < ws_count(); i++)
+        {
+            wf::geometry_t area = {
+                std::floor(size.width * 0.04) + (i - current_ws()) * size.width, std::floor(size.height * 0.05),
+                std::floor(size.width * 0.92), std::floor(size.height * 0.90),
+            };
+            result.merge(compute_spread(views_on(i), area));
+        }
+
+        return result;
     }
 
     /* ---- transformers ---------------------------------------------------- */
@@ -1088,6 +1127,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         tr->scale_x = tr->scale_y = s.scale;
         tr->translation_x = s.tx;
         tr->translation_y = s.ty;
+        tr->alpha = s.alpha;
         tnode->end_transform_update();
     }
 
@@ -1100,7 +1140,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             return {};
         }
 
-        return {tr->scale_x, tr->translation_x, tr->translation_y};
+        return {tr->scale_x, tr->translation_x, tr->translation_y, tr->alpha};
     }
 
     void clear_spread(wayfire_toplevel_view view)
@@ -1154,7 +1194,17 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
         closing = false;
         focus_on_close = nullptr;
-        start_animation(card_viewport(current_ws()), 1.0, spread_targets());
+        auto targets = spread_targets();
+        for (auto& [view, spread] : targets)
+        {
+            // the other workspaces come into view already spread
+            if (output->wset()->get_view_main_workspace(view).x != current_ws())
+            {
+                set_spread(view, spread);
+            }
+        }
+
+        start_animation(card_viewport(current_ws()), 1.0, targets);
         return true;
     }
 
@@ -1166,10 +1216,48 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             return;
         }
 
+        if (drag_helper->view)
+        {
+            let_go(true);
+        }
+
         closing = true;
         focus_on_close = focus;
-        std::map<wayfire_toplevel_view, spread_t> none;
-        start_animation(ws_rect(current_ws()), 0.0, none);
+        if (focus)
+        {
+            /* First the focus, then the animation (GNOME's activateWindow):
+             * the window is in front while it grows back, instead of
+             * appearing there once everything stands still. */
+            auto ws = output->wset()->get_view_main_workspace(focus);
+            if (ws != output->wset()->get_current_workspace())
+            {
+                own_switch = true;
+                output->wset()->set_workspace(ws);
+                own_switch = false;
+            }
+
+            wf::get_core().default_wm->focus_raise_view(focus);
+        }
+
+        animate_close();
+    }
+
+    void animate_close()
+    {
+        // the other workspaces stay as they are until they are out of sight
+        std::map<wayfire_toplevel_view, spread_t> targets;
+        for (int i = 0; i < ws_count(); i++)
+        {
+            for (auto& v : views_on(i))
+            {
+                if (i != current_ws())
+                {
+                    targets[v] = current_spread(v);
+                }
+            }
+        }
+
+        start_animation(ws_rect(current_ws()), 0.0, targets);
     }
 
     void toggle()
@@ -1199,7 +1287,9 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             auto from = current_spread(v);
             auto it   = targets.find(v);
             spread_t to = (it != targets.end()) ? it->second : spread_t{};
-            if ((it != targets.end()) || (from.scale != 1) || (from.tx != 0) || (from.ty != 0))
+            // what stays in place is not touched (and not drawn again), and
+            // the window being dragged belongs to the drag
+            if (!(from == to) && (v != drag_helper->view))
             {
                 spread_anim[v] = {from, to};
             }
@@ -1261,6 +1351,9 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
                 finalize();
                 return;
             }
+
+            // the workspaces wait for the animation to end
+            schedule_normalize();
         }
 
         output->render->schedule_redraw();
@@ -1275,7 +1368,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
         if (drag_helper->view)
         {
-            drag_helper->handle_input_released();
+            let_go(true);
         }
 
         for (auto& v : output->wset()->get_views())
@@ -1296,7 +1389,10 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             wall_node = nullptr;
         }
 
-        if (focus_on_close && focus_on_close->is_mapped())
+        // it has the focus since close(); only when the shell's own window
+        // took it along while closing it is given back
+        auto now = wf::toplevel_cast(wf::get_core().seat->get_active_view());
+        if (focus_on_close && focus_on_close->is_mapped() && !now)
         {
             wf::get_core().default_wm->focus_raise_view(focus_on_close);
         }
@@ -1332,16 +1428,11 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             return;
         }
 
-        // the windows of the old workspace go back to normal while the
-        // viewport slides; the new workspace's windows spread out
-        for (auto& v : views_on(current_ws()))
-        {
-            clear_spread(v);
-        }
-
         // wall coordinates do not depend on the current workspace: the
         // viewport simply slides from the old card to the new one
+        own_switch = true;
         output->wset()->set_workspace({ws, 0});
+        own_switch = false;
         start_animation(card_viewport(ws), 1.0, spread_targets());
     }
 
@@ -1529,14 +1620,14 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         button_pressed = false;
         if (drag_helper->view)
         {
-            drag_helper->handle_input_released();
+            let_go(false);
             return;
         }
 
         click(press_position);
     }
 
-    void click(wf::pointf_t local)
+    std::optional<int> thumb_at(wf::pointf_t local)
     {
         for (size_t i = 0; i < state.thumbs.size(); i++)
         {
@@ -1544,9 +1635,20 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             if ((local.x >= t.x - THUMB_INDICATOR) && (local.x < t.x + t.width + THUMB_INDICATOR) &&
                 (local.y >= t.y - THUMB_INDICATOR) && (local.y < t.y + t.height + THUMB_INDICATOR))
             {
-                switch_to((int)i);
-                return;
+                return (int)i;
             }
+        }
+
+        return std::nullopt;
+    }
+
+    void click(wf::pointf_t local)
+    {
+        if (auto thumb = thumb_at(local))
+        {
+            // the workspace we are on: go there (GNOME)
+            (*thumb == current_ws()) ? close() : switch_to(*thumb);
+            return;
         }
 
         auto ws = workspace_at(local);
@@ -1564,7 +1666,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
     void handle_motion(wf::pointf_t global)
     {
-        if (!button_pressed || animating)
+        if (!button_pressed)
         {
             return;
         }
@@ -1576,7 +1678,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             return;
         }
 
-        if (!drag_helper->should_start_pending_drag(to))
+        if (!is_active() || !drag_helper->should_start_pending_drag(to))
         {
             return;
         }
@@ -1594,49 +1696,141 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             return;
         }
 
-        // the drag shows the window itself, unspread, under the pointer
+        /* The drag shows the window itself: it starts at the size and under
+         * the point where it was grabbed, then shrinks (on_drag_output_focus). */
+        auto spread = current_spread(view);
+        spread_anim.erase(view);
         clear_spread(view);
         auto bbox = wf::view_bounding_box_up_to(view, TRANSFORMER_NAME);
+        double w  = std::max(1.0, bbox.width * spread.scale), h = std::max(1.0, bbox.height * spread.scale);
+        wf::pointf_t relative = {
+            (local.x - (bbox.x + bbox.width / 2.0 + spread.tx - w / 2)) / w,
+            (local.y - (bbox.y + bbox.height / 2.0 + spread.ty - h / 2)) / h,
+        };
+        drag_start = std::max(0.02, card_scale() * spread.scale);
         wf::move_drag::drag_options_t opts;
-        opts.initial_scale   = 1.0 / std::max(0.05, card_scale());
+        opts.initial_scale   = 1.0 / drag_start;
         opts.enable_snap_off = false;
-        drag_helper->start_drag(view, wf::move_drag::find_relative_grab(bbox, local), opts);
+        drag_helper->start_drag(view, relative, opts);
         input_grab->set_wants_raw_input(true);
         drag_helper->handle_motion(to);
+    }
+
+    /* the size of a dragged window, relative to its own */
+    double drag_scale(wayfire_toplevel_view view)
+    {
+        auto box = view->get_geometry();
+        return std::min(drag_start, DRAG_SIZE / std::max({1.0, box.width, box.height}));
     }
 
     wf::signal::connection_t<wf::move_drag::drag_focus_output_signal> on_drag_output_focus =
         [=] (wf::move_drag::drag_focus_output_signal *ev)
     {
-        if ((ev->focus_output == output) && is_active())
+        if ((ev->focus_output == output) && is_active() && drag_helper->view)
         {
-            drag_helper->set_scale(1.0 / std::max(0.05, card_scale()));
+            drag_helper->set_scale(1.0 / drag_scale(drag_helper->view), DRAG_ALPHA);
             input_grab->set_wants_raw_input(true);
         }
     };
 
-    /* Dropped: put the window where it was dropped, on whichever workspace
-     * card that is (coordinates relative to the current workspace). */
+    /* end the drag, remembering what it looked like */
+    void let_go(bool cancelled)
+    {
+        auto view  = drag_helper->view;
+        auto& drop = shared_drop();
+        drop.box   = view->get_transformed_node()->get_bounding_box();
+        drop.cancelled = cancelled;
+        // it may still be shrinking and fading
+        double own = std::max(1.0, view->get_geometry().width);
+        double now = drop.box.width / own, end = drag_scale(view);
+        double t   = (drag_start - end > 0.001) ? (drag_start - now) / (drag_start - end) : 1.0;
+        drop.alpha = lerp(1.0, DRAG_ALPHA, std::clamp(t, 0.0, 1.0));
+        drag_helper->handle_input_released();
+        drop = {};
+    }
+
+    /* The window and its dialogs to another workspace. Only the workspace
+     * changes: the window keeps its place on the screen. */
+    void send_to(wayfire_toplevel_view view, int ws)
+    {
+        auto wset = output->wset();
+        int from  = wset->get_view_main_workspace(view).x;
+        if (from == ws)
+        {
+            return;
+        }
+
+        double shift = (ws - from) * output->get_screen_size().width;
+        for (auto& v : view->enumerate_views())
+        {
+            if ((v != view) && ((v->get_output() != output) || (wset->get_view_main_workspace(v).x != from)))
+            {
+                continue;
+            }
+
+            auto g = v->get_pending_geometry();
+            wset->move_to_workspace(v, {ws, 0});
+            // that leaves a window alone which already reaches into the
+            // workspace, and pulls in one that sticks out of the screen
+            auto now = v->get_pending_geometry();
+            if ((now.x != g.x + shift) || (now.y != g.y))
+            {
+                v->move(g.x + shift, g.y);
+            }
+        }
+    }
+
+    /* Dropped: on another workspace (its card or its thumbnail) the window
+     * goes there, anywhere else it goes back. Where on the card does not
+     * matter; the window's own place never changes (as in GNOME Shell). */
     wf::signal::connection_t<wf::move_drag::drag_done_signal> on_drag_done =
         [=] (wf::move_drag::drag_done_signal *ev)
     {
-        if ((ev->focused_output == output) && is_active() && !drag_helper->is_view_held_in_place())
-        {
-            auto og    = wf::origin(output->get_layout_geometry());
-            auto local = to_current_ws({1.0 * ev->grab_position.x - og.x, 1.0 * ev->grab_position.y - og.y});
-            ev->grab_position = local + og;
-            wf::move_drag::adjust_view_on_output(ev);
-        }
-
         input_grab->set_wants_raw_input(false);
         button_pressed = false;
-        if (is_active())
+        if (!is_active())
         {
-            // re-spread the current workspace and let the grid follow
-            schedule_normalize();
-            std::map<wayfire_toplevel_view, spread_t> targets = spread_targets();
-            start_animation(card_viewport(current_ws()), 1.0, targets);
+            return;
         }
+
+        auto view = ev->main_view;
+        auto drop = shared_drop();
+        if ((ev->focused_output == output) && view && view->is_mapped())
+        {
+            auto og = wf::origin(output->get_layout_geometry());
+            wf::pointf_t local = {ev->grab_position.x - og.x, ev->grab_position.y - og.y};
+            auto thumb  = thumb_at(local);
+            auto target = thumb ? thumb : workspace_at(local);
+            if (!drop.cancelled)
+            {
+                if (view->get_output() != output)
+                {
+                    wf::move_view_to_output(view, output, true);
+                }
+
+                if (target)
+                {
+                    send_to(view, *target);
+                }
+            }
+
+            // glide from where it was let go; in a thumbnail it is just there
+            if ((view->get_output() == output) && (drop.box.width > 0) && (drop.cancelled || !thumb))
+            {
+                int ws   = output->wset()->get_view_main_workspace(view).x;
+                auto bb  = wf::view_bounding_box_up_to(view, TRANSFORMER_NAME);
+                auto mid = to_wall({drop.box.x - og.x + drop.box.width / 2.0,
+                    drop.box.y - og.y + drop.box.height / 2.0});
+                auto size = output->get_screen_size();
+                double x  = mid.x - ws_rect(ws).x + (ws - current_ws()) * size.width;
+                set_spread(view, {
+                        drop.box.width / std::max(0.05, card_scale()) / std::max(1.0, bb.width),
+                        x - (bb.x + bb.width / 2.0), mid.y - (bb.y + bb.height / 2.0), drop.alpha});
+            }
+        }
+
+        // spread what changed; the grid follows after it
+        start_animation(card_viewport(current_ws()), 1.0, spread_targets());
     };
 
     /* ---- dynamic workspaces ------------------------------------------------- */
@@ -1706,7 +1900,9 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             if (cur > i)
             {
                 cur--;
+                own_switch = true;
                 wset->set_workspace({cur, 0}, {});
+                own_switch = false;
             }
 
             u = used();
@@ -1731,7 +1927,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
     wf::signal::connection_t<wf::view_mapped_signal> on_view_mapped = [=] (auto)
     {
         schedule_normalize();
-        if (is_active() && !animating)
+        if (is_active())
         {
             start_animation(card_viewport(current_ws()), 1.0, spread_targets());
         }
@@ -1761,6 +1957,12 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
     wf::signal::connection_t<wf::workspace_changed_signal> on_workspace_changed = [=] (auto)
     {
+        // someone else's switch (a window focused from the dash): go along
+        if (active && !own_switch)
+        {
+            closing ? animate_close() : start_animation(card_viewport(current_ws()), 1.0, spread_targets());
+        }
+
         schedule_normalize();
     };
 

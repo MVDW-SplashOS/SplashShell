@@ -453,10 +453,13 @@ impl Overview {
         }
         let entry = self.dash_apps.borrow().get(n.wrapping_sub(1)).cloned();
         let Some((app, running)) = entry else { return };
+        // the focus first: the window is in front while the overview closes
+        if let Some(id) = running.first() {
+            wayfire::focus_view(*id);
+        }
         self.close(true);
-        match running.first() {
-            Some(id) => wayfire::focus_view(*id),
-            None => apps::launch(&app),
+        if running.is_empty() {
+            apps::launch(&app);
         }
     }
 
@@ -866,8 +869,9 @@ impl Overview {
         let app = app.clone();
         button.connect_clicked(move |_| {
             if let Some(id) = running.first() {
-                this.close(true);
+                // the focus first, see activate_dash
                 wayfire::focus_view(*id);
+                this.close(true);
             } else {
                 this.launch(&app);
             }

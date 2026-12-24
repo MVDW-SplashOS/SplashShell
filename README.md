@@ -151,10 +151,12 @@ like GNOME. The same binary is also the login screen
 The overview's workspace strip is a Wayfire plugin (C++): the workspaces
 as rounded cards (a GLES shader rounds them) on the blurred wallpaper the
 shell hands it, a strip of thumbnails above them with more than two
-workspaces, the current one's windows spread out
-inside its card, neighbours peeking in. Click a window to pick it, click a
-neighbour to slide to it, drag a window onto another card to move it there,
-click empty space to close, scroll to switch workspaces (on the desktop
+workspaces, the windows spread out inside their cards, neighbours peeking
+in. Click a window to pick it (it is focused and in front before the overview
+closes), click a neighbour to slide to it, drag a window onto another card or
+thumbnail to move it there (it shrinks and gets see-through; only its workspace
+changes, never its place on the screen), click empty space or the current
+thumbnail to close, scroll to switch workspaces (on the desktop
 with Super held), middle-click a window to close it; while it is open it
 takes vswitch's keys (`workspace_left` / `workspace_right`), since vswitch
 cannot run then. An open that comes while another plugin holds the output
