@@ -320,6 +320,39 @@ Screenshots, the serial log and the guest journal land in `e2e-out/`.
 The image may stay mounted on the host: the harness checkpoints it first
 (fsfreeze) and the guest boots with `rootflags=noload fsck.mode=skip`.
 
+### The whole system
+
+`tests/e2e/distro.py` starts SplashOS as a new computer would - an empty data
+disk, no fixtures - and uses the rest of it. Every suite has a VM of its own:
+
+| Suite | What it does |
+|---|---|
+| `system` | first start, services, network, passwords, the registry, what a restart keeps (`/home`) and takes back (`/etc`, `/usr`), switching off |
+| `apps` | every `com.splashos.*` app in the image opens a window with something in it, and closes |
+| `work` | runs a command in Terminal, saves a text, opens the file chooser through the portal, calculates, opens a page with a script in Surf, plays a sound |
+| `desktop` | the desktop shell (the suite above) |
+
+Each ends with a look at the journal: nothing crashed, and nothing waited in
+vain for a service.
+
+    tests/e2e/image.py --out /tmp/image                # this system as an image, no root needed
+    tests/e2e/run.py --image /tmp/image --suite all    # or --suite system --suite work ...
+
+    # a new build in the whole system, before it is installed
+    tests/e2e/image.py --out /tmp/image --with target/release/splash-shell=/usr/bin/splash-shell
+
+`image.py` leaves out what `mkupdate.sh` leaves out, and everything personal:
+`/var`, `/home`, saved networks, keys, passwords. Without root the few files
+only root can read are missing too (`image.json` names them; printing).
+
+With `/dev/kvm` the VM is fast. Without it QEMU emulates the processor and all
+waits are six times as long (`SPLASH_E2E_SLOW`). That is worth a run too: the
+emulated processor has no AVX-512, so it shows what was built for the build
+machine only. `$QEMU` names a QEMU that is not in the `PATH`.
+
+Not covered: the installer (it has its own tests with loop devices), the Splash
+Boot Manager, and real hardware.
+
 ## Build
 
     cargo build --release

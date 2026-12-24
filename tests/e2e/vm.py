@@ -29,8 +29,23 @@ from pathlib import Path
 # helpers
 
 
+def kvm() -> bool:
+    return os.access("/dev/kvm", os.R_OK | os.W_OK)
+
+
+# Without KVM QEMU emulates the processor: everything takes many times as
+# long, and so may every wait. Waits end as soon as there is what they wait for.
+SLOW = float(os.environ.get("SPLASH_E2E_SLOW", 0)) or (1 if kvm() else 6)
+
+
+def pause(seconds: float):
+    """For what cannot be seen from outside: an animation, a focus change."""
+    time.sleep(seconds * min(SLOW, 3))
+
+
 def wait_for(predicate, timeout: float, interval: float = 0.5, what: str = "condition"):
     """Poll `predicate` until it returns something truthy; return that."""
+    timeout *= SLOW
     deadline = time.monotonic() + timeout
     last = None
     while True:
@@ -93,9 +108,12 @@ class Qmp:
             keys=[{"type": "qcode", "data": k} for k in combo],
             **{"hold-time": hold_ms},
         )
-        time.sleep(0.05)
+        # an emulated computer reads its keyboard slowly, and a full queue
+        # drops keys: wait until this one has been pressed and released
+        time.sleep(0.05 if SLOW == 1 else hold_ms / 1000 + 0.15)
 
     _CHARS = {" ": "spc", "-": "minus", ".": "dot", "/": "slash", "\n": "ret"}
+    _SHIFTED = {">": "dot"}
 
     def type_text(self, text: str):
         for ch in text:
@@ -105,6 +123,8 @@ class Qmp:
                 self.keys(ch)
             elif ch in self._CHARS:
                 self.keys(self._CHARS[ch])
+            elif ch in self._SHIFTED:
+                self.keys("shift", self._SHIFTED[ch])
             else:
                 raise ValueError(f"type_text: no qcode for {ch!r}")
 
@@ -119,12 +139,14 @@ class Qmp:
                 {"type": "abs", "data": {"axis": "y", "value": ay}},
             ],
         )
+        if SLOW > 1:  # the pointer has to be seen there before the button
+            time.sleep(0.4)
         for down in (True, False):
             self.execute(
                 "input-send-event",
                 events=[{"type": "btn", "data": {"down": down, "button": button}}],
             )
-            time.sleep(0.05)
+            time.sleep(0.05 if SLOW == 1 else 0.2)
 
     def move(self, x: int, y: int, width: int, height: int):
         """Move the pointer to (x, y) (usb-tablet, absolute)."""
@@ -141,13 +163,13 @@ class Qmp:
     def scroll_with(self, key: str, x: int, y: int, width: int, height: int, direction: str = "down"):
         """One wheel step at (x, y) while `key` (a qcode, e.g. meta_l) is held."""
         self.execute("input-send-event", events=[{"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": key}}}])
-        time.sleep(0.1)
+        pause(0.1)
         try:
             self.scroll(x, y, width, height, direction)
-            time.sleep(0.1)
+            pause(0.1)
         finally:
             self.execute("input-send-event", events=[{"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": key}}}])
-        time.sleep(0.05)
+        pause(0.05)
 
     def scroll(self, x: int, y: int, width: int, height: int, direction: str = "down"):
         """One wheel step at (x, y): direction "up" or "down"."""
@@ -308,7 +330,7 @@ class Shell:
         switch shells, exactly once: repeated `exec bash` lines queued up
         during boot would replace the shell again later and eat commands.
         """
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + timeout * SLOW
         while True:
             self.n += 1
             token = f"ready{self.n + 1000000}"
@@ -352,7 +374,7 @@ class Shell:
         self.buf = b""
         self._send(f"{cmd}\n__rc=$?; echo; echo \"@@$(({self.n}+1000000))@@$__rc\"\n")
         pattern = re.compile(rb"@@" + str(token).encode() + rb"@@(\d+)")
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + timeout * SLOW
         while True:
             m = pattern.search(self.buf)
             if m:
@@ -450,7 +472,15 @@ class Vm:
 
     def __init__(self, disk: str, kernel: Path, initrd: Path, workdir: Path,
                  memory: str = "4096", cpus: int = 4, width: int = 1280, height: int = 800,
-                 extra_cmdline: str = "", share: Path | None = None):
+                 extra_cmdline: str = "", share: Path | None = None,
+                 data: Path | None = None, network: bool = False):
+        # a squashfs (image.sh, or what mkupdate.sh publishes) cannot take
+        # ext4's mount options
+        self.squashfs = Path(disk).is_file() and Path(disk).open("rb").read(4) == b"hsqs"
+        # a raw image that is written to: the splashos-data partition
+        self.data = data
+        # a network card with DHCP, but nothing behind it
+        self.network = network
         self.disk, self.kernel, self.initrd = disk, kernel, initrd
         self.workdir = workdir
         self.memory, self.cpus = memory, cpus
@@ -468,15 +498,19 @@ class Vm:
         sockdir = Path(tempfile.mkdtemp(prefix="splash-e2e-"))
         self._sockdir = sockdir
         qmp_path, ser_path = str(sockdir / "qmp.sock"), str(sockdir / "ser.sock")
+        cmdline = self.CMDLINE
+        if self.squashfs:
+            cmdline = cmdline.replace("rootflags=noload", "rootfstype=squashfs")
         cmd = [
-            "qemu-system-x86_64",
+            os.environ.get("QEMU", "qemu-system-x86_64"),
             # no PS/2 controller: the USB keyboard below is the only one, so
             # a key's press and release always reach the same device (with
             # both, a stuck Super turned clicks into Wayfire window moves)
-            "-machine", "q35,accel=kvm,i8042=off", "-cpu", "host",
+            "-machine", "q35,i8042=off", *(["-accel", "kvm", "-cpu", "host"] if kvm() else
+                                            ["-accel", "tcg,thread=multi,tb-size=1024", "-cpu", "max"]),
             "-m", self.memory, "-smp", str(self.cpus),
             "-kernel", str(self.kernel), "-initrd", str(self.initrd),
-            "-append", f"{self.CMDLINE} {self.extra_cmdline}".strip(),
+            "-append", f"{cmdline} {self.extra_cmdline}".strip(),
             # the image under test, never written to
             "-drive", f"file={self.disk},format=raw,if=virtio,snapshot=on,cache=unsafe",
             # SeaBIOS direct boot has no GOP -> virtio-vga for KMS. Behind a
@@ -493,12 +527,15 @@ class Vm:
             # a sound card, so PipeWire has a sink for the volume tests
             "-audiodev", "none,id=snd0",
             "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0",
-            "-nic", "none",
+            *(["-netdev", "user,id=net0,restrict=on", "-device", "virtio-net-pci,netdev=net0,romfile="]
+              if self.network else ["-nic", "none"]),
             "-chardev", f"socket,id=ser0,path={ser_path},server=on,wait=off",
             "-serial", "chardev:ser0",
             "-qmp", f"unix:{qmp_path},server=on,wait=off",
             "-monitor", "none",
         ]
+        if self.data:
+            cmd += ["-drive", f"file={self.data},format=raw,if=virtio,cache=unsafe"]
         if self.share:
             cmd += ["-virtfs", f"local,path={self.share},mount_tag=splashe2e,security_model=none,id=e2e"]
         self.workdir.mkdir(parents=True, exist_ok=True)
@@ -506,6 +543,9 @@ class Vm:
         self.qemu_log = (self.workdir / "qemu.log").open("wb")
         self.boot_started = time.monotonic()
         self.proc = subprocess.Popen(cmd, stdout=self.qemu_log, stderr=subprocess.STDOUT)
+        time.sleep(0.5)
+        if not self.alive():
+            raise RuntimeError((self.workdir / "qemu.log").read_text().strip() or "qemu stopped")
         self.qmp = Qmp(qmp_path)
         self.shell = Shell(ser_path, self.workdir / "serial.log")
 

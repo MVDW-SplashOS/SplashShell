@@ -21,7 +21,7 @@ systemctl stop upower.service 2>/dev/null || true
 systemctl mask --runtime upower.service >/dev/null 2>&1 || true
 pkill -f upower-fake 2>/dev/null || true
 setsid -f python3 $E2E/upower-fake > /run/upower-fake.log 2>&1
-for _ in $(seq 50); do grep -q ready /run/upower-fake.log && break; sleep 0.1; done
+for _ in $(seq 600); do grep -q ready /run/upower-fake.log && break; sleep 0.1; done
 grep -q ready /run/upower-fake.log
 
 # ---- backlight --------------------------------------------------------------

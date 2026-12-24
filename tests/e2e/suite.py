@@ -18,7 +18,7 @@ import json
 import time
 from pathlib import Path
 
-from vm import Screen, Vm, wait_for
+from vm import SLOW, Screen, Vm, pause, wait_for
 
 USER, PASSWORD = "splash", "splash"
 GUEST, GUEST_PASSWORD = "guest2", "guest2"
@@ -52,7 +52,7 @@ CARD = (640, 384)  # the current workspace's card (y 95..673 without thumbnails)
 # workspace thumbnails (3 workspaces): 42x26 at y 101..127, 6px apart, centered
 THUMBS = [(592, 114), (640, 114), (688, 114)]
 # the second item of a dash icon's right-click menu (Settings: Unpin)
-DASH_MENU_SECOND = (617, 651)
+DASH_MENU_SECOND = (778, 651)
 
 # ---------------------------------------------------------------------------
 # guest helpers, installed into the serial shell once it is up. $SU is the
@@ -74,7 +74,7 @@ session_env() {
 as_user() { su -s /bin/bash "$SU" -c "$(printf '%q ' env $(session_env) "$@")"; }
 # the same, detached, output in /tmp/<name>.log
 as_user_bg() { local n=$1; shift; su -s /bin/bash "$SU" -c "$(printf '%q ' env $(session_env) "$@") > /tmp/$n.log 2>&1 &"; }
-wfipc()   { env $(session_env) python3 /tmp/e2e-wfipc.py "$@"; }
+wfipc()   { env $(session_env) python3 /run/e2e-wfipc.py "$@"; }
 """
 
 # Wayfire IPC client: native-endian u32 length + JSON (see src/wayfire.rs)
@@ -100,6 +100,7 @@ n, = struct.unpack("=I", rd(4)); print(rd(n).decode())
 # binary runs from a copy: the share does not survive a suspend (below), and
 # a program loaded from it would freeze at its next page fault.
 GUEST_SETUP = r"""
+( set -e
 mkdir -p /run/e2e-share
 mountpoint -q /run/e2e-share || \
     mount -t 9p -o trans=virtio,version=9p2000.L,msize=524288 splashe2e /run/e2e-share
@@ -113,7 +114,7 @@ if [ -e /run/e2e-share/splash-shell ]; then
         mount --bind /run/e2e-splash-shell /usr/bin/splash-shell
     }
 fi
-systemctl restart greetd
+systemctl restart greetd )
 """
 
 # Linux's virtio-9p has no suspend support: after a resume every access to
@@ -206,7 +207,7 @@ class Suite:
 
     def click(self, pos: tuple[int, int], settle: float = 0.6):
         self.qmp.click(pos[0], pos[1], W, H)
-        time.sleep(settle)
+        pause(settle)
 
     def changed_after(self, action, region: dict, what: str, threshold: float = 0.05,
                       timeout: float = 10) -> Screen:
@@ -260,6 +261,13 @@ class Suite:
 
     def overview_active(self) -> bool:
         return bool(self.wfipc("splash-overview/info").get("active"))
+
+    def wait_overview_drawn(self, what: str = "the overview at login"):
+        """Active comes first; the search field takes the keys once it shows."""
+        wait_for(self.overview_active, 20, 0.5, what)
+        text = dict(x0=500, y0=54, x1=602, y1=70)  # "Type to search"
+        wait_for(lambda: self.qmp.screenshot().lit_fraction(190, **text) > 0.03, 60, 1,
+                 "the search field of the overview")
 
     def overview_info(self) -> dict:
         return self.wfipc("splash-overview/info")
@@ -320,6 +328,15 @@ class Suite:
         self.sh.write_file("/run/fake-upower/state.json.new", json.dumps(st), mode="0666")
         self.sh.run("mv /run/fake-upower/state.json.new /run/fake-upower/state.json")
 
+    def tidy_up(self):
+        """After a failed test: what it left open would fail the next ones."""
+        if self.facts.get("desktop") and self.sh.out("shell_pid"):
+            self.sh.run("pkill -u $SU -f 'splash-shell --greeter'")  # the demo covers it all
+            self.stable_screen(20)
+            self.qs_close()
+            self.ensure_overview(False)
+            self.close_all_views()
+
     def qs_open(self):
         """Open the quick settings (main page)."""
         if self.qs_is_open():
@@ -360,19 +377,25 @@ class Suite:
         shell = wait_for(lambda: self.sh.out("shell_pid"), 60, 1, "splash-shell in the session")
         wait_for(lambda: not self.sh.out("greeter_pid"), 30, 1, "the login screen to exit")
         wait_for(lambda: self.sh.ok("wfipc list-methods >/dev/null"), 60, 1, "Wayfire IPC")
+        self.no_key_repeat()
         return shell
+
+    def no_key_repeat(self):
+        """An emulated computer is so slow that a short press repeats: "eccho"."""
+        if SLOW > 1:
+            self.as_user("gsettings set org.gnome.desktop.peripherals.keyboard repeat false")
 
     def wait_login_screen(self, timeout: float = 90) -> str:
         pid = wait_for(lambda: self.sh.out("greeter_pid"), timeout, 1, "the login screen")
         self.stable_screen(60, "the login screen on screen", self.looks_like_login_screen)
-        time.sleep(1.5)  # the intro animation hands the focus to the form
+        pause(1.5)  # the intro animation hands the focus to the form
         return pid
 
     def prepare_guest(self):
         """After every boot: the serial shell, helpers, fixtures, binary."""
         self.sh.wait_ready(timeout=180)
         self.sh.run(GUEST_FUNCS, check=True)
-        self.sh.write_file("/tmp/e2e-wfipc.py", GUEST_WFIPC)
+        self.sh.write_file("/run/e2e-wfipc.py", GUEST_WFIPC)
         wait_for(lambda: self.sh.ok("systemctl is-active -q greetd"), 60, 1, "greetd active")
         self.sh.run(GUEST_SETUP, timeout=90, check=True)
 
@@ -400,6 +423,10 @@ class Suite:
             (self.out / "guest-warnings.log").write_text(out + "\n")
             _, out = self.sh.run("systemctl --failed --no-legend --plain", timeout=30)
             (self.out / "guest-failed-units.txt").write_text(out + "\n")
+            _, out = self.sh.run("cd /tmp && tail -n 200 e2e-*.log 2>/dev/null", timeout=60)
+            (self.out / "guest-programs.log").write_text(out + "\n")
+            _, out = self.sh.run("coredumpctl info --no-pager 2>&1 | tail -n 2000", timeout=60)
+            (self.out / "guest-core-dumps.txt").write_text(out + "\n")
         except Exception as e:  # logs are best effort
             print(f"  (could not collect guest logs: {e})")
 
@@ -497,7 +524,7 @@ class Suite:
         t0 = time.monotonic()
         self.facts["shell_pid"] = self.login_as(TILE_SPLASH, PASSWORD, USER)
         # like GNOME, the session starts in the overview
-        wait_for(self.overview_active, 20, 0.5, "the overview at login")
+        self.wait_overview_drawn()
         self.stable_screen(30, "the login animation to finish")
         self.shot("login-overview")
         self.facts["login_to_desktop_s"] = round(time.monotonic() - t0, 1)
@@ -563,7 +590,7 @@ class Suite:
         self.changed_after(lambda: self.click(DASH["Apps"]), grid, "the grid again")
         # Escape on the grid: back to the windows page, then closed
         self.qmp.keys("esc")
-        time.sleep(0.8)
+        pause(0.8)
         assert self.overview_active(), "Escape on the app grid closed the whole overview"
         self.qmp.keys("esc")
         wait_for(lambda: not self.overview_active(), 10, 0.5, "the second Escape to close it")
@@ -578,12 +605,12 @@ class Suite:
         self.shot("search")
         for _ in range(4):
             self.qmp.keys("backspace")
-        time.sleep(1.0)
+        pause(1.0)
         # nothing found
         self.qmp.type_text("zzzz")
-        time.sleep(0.8)
+        pause(0.8)
         self.qmp.keys("esc")  # search page -> windows page
-        time.sleep(0.8)
+        pause(0.8)
         assert self.overview_active()
         self.qmp.type_text("ghost\n")
         view = self.wait_view("ghostty")
@@ -598,8 +625,7 @@ class Suite:
         terminal = self.facts.get("ghostty") or self.wait_view("ghostty")
         self.ensure_overview(True)
         self.shot("dash-ghostty-running")
-        self.click(DASH["Ghostty"], 1.0)
-        wait_for(lambda: not self.overview_active(), 10, 0.5, "the dash to focus Ghostty")
+        self.click_until(DASH["Ghostty"], lambda: not self.overview_active(), "the dash to focus Ghostty")
         # a non-favorite app (fixture): after a separator in the dash
         self.ensure_overview(True)
         self.qmp.type_text("e2e notes\n")
@@ -618,6 +644,22 @@ class Suite:
         self.shot("settings")
         self.close_view(settings)
 
+    def test_close_during_the_overview_animation(self):
+        """A window that goes away while the overview moves must not take
+        the compositor, and so the whole session, with it."""
+        self._need_desktop()
+        self.ensure_overview(False)
+        wayfire = self.sh.out("wayfire_pid")
+        for delay in (0, 0.1, 0.3):
+            self.sh.run("as_user_bg closing splash-calculator", check=True)
+            self.wait_view("splashos.calculator")
+            self.stable_screen(20)
+            self.sh.run(f"wfipc splash-overview/open; sleep {delay}; pkill -9 -x splash-calculat", timeout=20)
+            pause(1.5)
+            now = self.sh.out("wayfire_pid")
+            assert now == wayfire, f"Wayfire crashed ({wayfire} -> {now or 'gone'}), closed after {delay} s"
+            self.ensure_overview(False)
+
     def test_terminal_shortcut(self):
         """Ctrl+Alt+T opens Ghostty, also from inside the overview; Super+Q closes it."""
         self._need_desktop()
@@ -630,7 +672,7 @@ class Suite:
         assert "ghostty" in view.get("app-id", "").lower(), view.get("app-id")
         self.ensure_overview(False)
         self.wfipc("window-rules/focus-view", {"id": view["id"]})
-        time.sleep(0.5)
+        pause(0.5)
         self.qmp.keys("meta_l", "q")
         wait_for(lambda: view["id"] not in {v["id"] for v in self.views()}, 20, 0.5,
                  "Super+Q to close Ghostty")
@@ -647,11 +689,11 @@ class Suite:
         self.close_all_views()
         self.qmp.keys("ctrl", "alt", "t")
         first = self.wait_view("ghostty")
-        time.sleep(1.0)
+        pause(1.0)
         self.qmp.keys("ctrl", "alt", "t")
         second = wait_for(lambda: next((v for v in self.views() if "ghostty" in v.get("app-id", "").lower()
                                         and v["id"] != first["id"]), None), 45, 1, "a second Ghostty")
-        time.sleep(1.0)
+        pause(1.0)
         self.wfipc("window-rules/focus-view", {"id": second["id"]})
         self.qmp.keys("meta_l", "shift", "pgdn")  # move it one workspace right
         wait_for(lambda: self.overview_info().get("current") == 1, 10, 0.5, "following the window")
@@ -693,7 +735,7 @@ class Suite:
         assert ov.distinct_colors(**side) > 8, "the overview backdrop is a flat colour"
         # and the app grid's: the same glass over the cards
         self.as_user("splash-shell --apps")
-        time.sleep(1.5)
+        pause(1.5)
         grid = self.stable_screen(20)
         self.shot("frosted-app-grid")
         assert grid.distinct_colors(**side) > 8, "the app grid backdrop is a flat colour"
@@ -704,11 +746,11 @@ class Suite:
         self._need_desktop()
         self.ensure_overview(False)
         self.qmp.move(300, 300, W, H)
-        time.sleep(0.3)
+        pause(0.3)
         self.qmp.move(0, 0, W, H)
         wait_for(self.overview_active, 10, 0.5, "the hot corner to open the overview")
         self.qmp.move(300, 300, W, H)
-        time.sleep(0.5)
+        pause(0.5)
         self.qmp.move(0, 0, W, H)
         wait_for(lambda: not self.overview_active(), 10, 0.5, "the hot corner to close it again")
         self.qmp.move(640, 400, W, H)
@@ -720,11 +762,11 @@ class Suite:
         wait_for(lambda: self.overview_info().get("count") == 1, 15, 0.5, "a single workspace")
         self.qmp.keys("ctrl", "alt", "t")
         first = self.wait_view("ghostty")
-        time.sleep(1.0)
+        pause(1.0)
         self.qmp.keys("ctrl", "alt", "t")
         second = wait_for(lambda: next((v for v in self.views() if "ghostty" in v.get("app-id", "").lower()
                                         and v["id"] != first["id"]), None), 45, 1, "a second Ghostty")
-        time.sleep(1.0)
+        pause(1.0)
         self.wfipc("window-rules/focus-view", {"id": second["id"]})
         self.qmp.keys("meta_l", "shift", "pgdn")
         wait_for(lambda: self.overview_info().get("current") == 1, 10, 0.5, "following the window")
@@ -741,11 +783,11 @@ class Suite:
         # Super+scroll on the desktop
         self.qmp.scroll_with("meta_l", 640, 400, W, H, "up")
         wait_for(lambda: self.overview_info().get("current") == 0, 10, 0.5, "Super+scroll up -> workspace 1")
-        time.sleep(0.5)
+        pause(0.5)
         self.qmp.scroll_with("meta_l", 640, 400, W, H, "down")
         wait_for(lambda: self.overview_info().get("current") == 1, 10, 0.5, "Super+scroll down -> workspace 2")
         # releasing Super after scrolling must not toggle the overview
-        time.sleep(1.0)
+        pause(1.0)
         assert not self.overview_active(), "Super+scroll also opened the overview"
         # in the overview: scrolling on the card
         self.ensure_overview(True)
@@ -753,7 +795,7 @@ class Suite:
         self.qmp.scroll(*CARD, W, H, "up")
         wait_for(lambda: self.overview_info().get("current") == 0, 10, 0.5, "scroll in the overview -> workspace 1")
         assert self.overview_active(), "scrolling closed the overview"
-        time.sleep(0.6)
+        pause(0.6)
         # the thumbnails strip: the third (empty) workspace
         self.click(THUMBS[2], 1.0)
         wait_for(lambda: self.overview_info().get("current") == 2, 10, 0.5, "a thumbnail click -> workspace 3")
@@ -768,18 +810,20 @@ class Suite:
         self._need_desktop()
         self.ensure_overview(False)
         self.qmp.keys("meta_l", "2")
-        settings = self.wait_view("splashos.settings")
+        files = self.wait_view("splashos.files")
         self.stable_screen(30)
-        self.shot("settings-super-2")
-        self.close_view(settings)
+        self.shot("files-super-2")
+        self.close_view(files)
         # the right-click menu on Settings in the dash: Unpin is its 2nd item
         self.ensure_overview(True)
-        dash = dict(x0=480, y0=690, x1=800, y1=790)
+        dash = dict(x0=340, y0=690, x1=940, y1=790)
         before = self.stable_screen(20)
         self.qmp.click(*DASH["Settings"], W, H, button="right")
-        time.sleep(1.0)
-        menu = self.shot("dash-menu")
-        assert menu.diff_fraction(before) > 0.003, "no menu on right-click"
+        above = dict(x0=740, y0=580, x1=860, y1=680)
+        wait_for(lambda: self._region_diff(before, self.qmp.screenshot(), above) > 0.3, 10, 0.5,
+                 "the menu on right-click")
+        self.stable_screen(20)
+        self.shot("dash-menu")
         favs = "su -s /bin/sh splash -c 'cat ~/.config/splash-shell/favorites 2>/dev/null'"
         # the menu opens above the icon: Open, then Unpin
         self.click(DASH_MENU_SECOND)
@@ -802,11 +846,11 @@ class Suite:
         wait_for(self.overview_active, 10, 0.5, "swipe up -> overview")
         windows = self.stable_screen(20)
         self.as_user("splash-shell --gesture-up")
-        time.sleep(1.0)
+        pause(1.0)
         grid = self.stable_screen(20)
         assert grid.diff_fraction(windows) > 0.05, "a second swipe up did not show the app grid"
         self.as_user("splash-shell --gesture-down")
-        time.sleep(1.0)
+        pause(1.0)
         assert self.overview_active(), "swipe down on the grid closed the overview"
         self.as_user("splash-shell --gesture-down")
         wait_for(lambda: not self.overview_active(), 10, 0.5, "swipe down -> desktop")
@@ -844,7 +888,7 @@ class Suite:
         self.qmp.keys("volumeup")
         up = wait_for(lambda: (v := self._volume()) is not None and v > start + 0.01 and v, 10, 0.5,
                       "Volume Up")
-        time.sleep(0.3)
+        pause(0.3)
         self.shot("volume-osd")
         self.qmp.keys("volumedown")
         wait_for(lambda: (v := self._volume()) is not None and v < up - 0.01, 10, 0.5, "Volume Down")
@@ -854,13 +898,13 @@ class Suite:
         wait_for(lambda: not self._muted(), 10, 0.5, "--volume-mute to unmute")
         # down to zero and back (muted icon, clamping)
         self.as_user("wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.02")
-        time.sleep(3)  # the step reads the level fresh; the instrumented build is slow
+        pause(3)  # the step reads the level fresh; the instrumented build is slow
         self.as_user("splash-shell --volume-down")
         wait_for(lambda: (v := self._volume()) is not None and v < 0.01, 10, 0.5, "the volume to reach 0")
         self.as_user("splash-shell --volume-up")
         wait_for(lambda: (self._volume() or 0) > 0.01, 10, 0.5, "the volume to come back")
         # the OSD hides itself again
-        time.sleep(2.5)
+        pause(2.5)
 
     def test_quick_settings_brightness(self):
         """Brightness slider and keys (fake backlight; logind refuses to set it)."""
@@ -898,7 +942,7 @@ class Suite:
         self.qs_close()
         # no battery (a desktop): the icon goes away
         self.battery_set(Type=0)
-        time.sleep(1.5)
+        pause(1.5)
         self.qs_open()
         self.shot("no-battery")
         self.qs_close()
@@ -908,7 +952,7 @@ class Suite:
         """The Wi-Fi tile and network list against the fake NetworkManager."""
         self._need_desktop()
         self.nm_set(active="HomeNet", wifi_enabled=True, known=["HomeNet"], connecting=False, wired=False)
-        time.sleep(1.0)
+        pause(1.0)
         self.qs_open()
         # the tile switches the radio
         self.click_until(QS_WIFI_TILE, lambda: not self.nm_state()["wifi_enabled"],
@@ -917,7 +961,7 @@ class Suite:
         self.click_until(QS_WIFI_TILE, lambda: self.nm_state()["wifi_enabled"],
                          "the tile to switch Wi-Fi on")
         self.nm_set(active="HomeNet")
-        time.sleep(1.0)
+        pause(1.0)
         # the network page, back, and in again
         self.click(QS_WIFI_MORE, 1.5)
         self.click(WIFI_BACK, 1.0)
@@ -927,29 +971,29 @@ class Suite:
         # the connected network: click disconnects
         self.click_until(WIFI_ROWS["HomeNet"], lambda: self.nm_state()["active"] == "",
                          "HomeNet to disconnect")
-        time.sleep(1.5)
+        pause(1.5)
         # a known network: connects without a password
         self.click_until(WIFI_ROWS["HomeNet"], lambda: self.nm_state()["active"] == "HomeNet",
                          "HomeNet to reconnect")
-        time.sleep(1.5)
+        pause(1.5)
         # an open network
         self.click_until(WIFI_ROWS["Cafe Free"], lambda: self.nm_state()["active"] == "Cafe Free",
                          "Cafe Free to connect")
-        time.sleep(1.5)
+        pause(1.5)
         # a secured unknown network: password form; Connect with nothing typed
         # does nothing; a wrong password shows the error; the right one connects
         self.click(WIFI_ROWS["Neighbour:5G"], 1.5)
         self.qmp.keys("ret")
-        time.sleep(0.5)
+        pause(0.5)
         self.qmp.type_text("wrong\n")
-        time.sleep(2.0)
+        pause(2.0)
         self.shot("wifi-wrong-password")
         assert self.nm_state()["active"] == "Cafe Free"
         self.qmp.keys("ctrl", "a")
         self.qmp.type_text("secret123\n")
         wait_for(lambda: self.nm_state()["active"] == "Neighbour:5G", 10, 0.5,
                  "the right password to connect")
-        time.sleep(1.0)
+        pause(1.0)
         self.shot("wifi-connected-neighbour")
         # the switch on the page: off empties the list, on rescans
         self.click(WIFI_SWITCH, 1.0)
@@ -961,7 +1005,7 @@ class Suite:
         for kv in ({"connecting": True}, {"connecting": False, "wired": True},
                    {"wired": False, "wifi_hw": False}, {"wifi_hw": True, "active": "HomeNet"}):
             self.nm_set(**kv)
-            time.sleep(1.2)
+            pause(1.2)
         self.shot("wifi-states-done")
 
     def test_system_buttons(self):
@@ -975,7 +1019,7 @@ class Suite:
         settings = "'splash-settings'"
         wait_for(lambda: self.sh.ok(f"pgrep -u $SU -f {settings} >/dev/null"), 30, 1,
                  "Settings to start")
-        time.sleep(3)
+        pause(3)
         self.shot("settings")
         self.sh.run(f"pkill -u $SU -f {settings}")
         # a block inhibitor makes logind refuse: the shell reports it
@@ -996,11 +1040,11 @@ class Suite:
         self._need_desktop()
         self.sh.run("setsid -f python3 /run/e2e/greetd-fake /run/e2e/greetd.sock other-error "
                     "> /tmp/greetd-fake.log 2>&1")
-        time.sleep(0.5)
+        pause(0.5)
         self.sh.run("as_user_bg greeter-err env GREETD_SOCK=/run/e2e/greetd.sock splash-shell --greeter")
         self.wait_view("greeter", 30)
         self.stable_screen(30)
-        time.sleep(1.5)
+        pause(1.5)
         self.click(TILE_SPLASH, 1.2)
         self.qmp.type_text("anything\n")
         wait_for(lambda: self.sh.ok("grep -q 'login failed' /tmp/greeter-err.log"), 15, 0.5,
@@ -1009,7 +1053,7 @@ class Suite:
         # greetd says yes: the login screen zooms out and exits
         self.sh.run("pkill -f greetd-fake; setsid -f python3 /run/e2e/greetd-fake /run/e2e/greetd.sock ok "
                     "> /tmp/greetd-fake.log 2>&1")
-        time.sleep(0.5)
+        pause(0.5)
         self.qmp.type_text("anything\n")
         wait_for(lambda: not self.sh.ok("pgrep -u splash -f 'splash-shell --greeter'"), 20, 0.5,
                  "the login screen to exit after a successful login")
@@ -1022,9 +1066,12 @@ class Suite:
         self.sh.run("as_user_bg greeter-demo env SPLASH_GREETER_DEMO=1 SPLASH_GREETER_LOGO=/nonexistent "
                     "SPLASH_GREETER_WALLPAPER_DIR=/tmp/e2e-nowp splash-shell --greeter")
         view = self.wait_view("greeter", 30)
+        # asked for full screen before it has drawn itself, it keeps its old height
+        pause(1.0)
+        self.stable_screen(30, "the demo login screen", lambda s: s.lit_fraction(200, y0=100, y1=220) > 0.01)
         self.wfipc("window-rules/focus-view", {"id": view["id"]})
         self.qmp.keys("meta_l", "f11")  # fullscreen: the login screen's own layout
-        time.sleep(2.0)
+        pause(2.0)
         self.stable_screen(20)
         self.shot("greeter-demo")
         for button in (GREETER_SLEEP, GREETER_RESTART, GREETER_SHUTDOWN):
@@ -1033,9 +1080,9 @@ class Suite:
                  "the demo power buttons")
         self.click(TILE_GUEST, 1.2)
         self.qmp.type_text("nope\n")
-        time.sleep(1.5)  # demo auth failure: shake
+        pause(1.5)  # demo auth failure: shake
         self.qmp.keys("esc")
-        time.sleep(0.8)
+        pause(0.8)
         self.click(TILE_SPLASH, 1.2)
         self.qmp.type_text("splash\n")
         wait_for(lambda: self.sh.ok("grep -q 'demo: login ok' /tmp/greeter-demo.log"), 15, 0.5,
@@ -1068,28 +1115,29 @@ class Suite:
 
     def test_fallback_overview(self):
         """guest2's Wayfire has no splash-overview: scale + shell-drawn cards."""
+        self.ensure_login_screen()
         self.login_as(TILE_GUEST, GUEST_PASSWORD, GUEST)
         assert not self.sh.ok("wfipc splash-overview/info | grep -q '\"ok\"'"), "plugin loaded for guest2"
         self.stable_screen(30, "guest2's desktop")
         self.qmp.keys("esc")
-        time.sleep(1.0)
+        pause(1.0)
         self.shot("guest2-desktop")
         # a window on workspace 1 and one on workspace 2
         self.qmp.keys("ctrl", "alt", "t")
         first = self.wait_view("ghostty")
-        time.sleep(1.0)
+        pause(1.0)
         self.qmp.keys("ctrl", "alt", "t")
         second = wait_for(lambda: next((v for v in self.views() if "ghostty" in v.get("app-id", "").lower()
                                         and v["id"] != first["id"]), None), 45, 1, "a second Ghostty")
-        time.sleep(1.0)
+        pause(1.0)
         self.wfipc("window-rules/focus-view", {"id": second["id"]})
         self.qmp.keys("meta_l", "shift", "pgdn")
-        time.sleep(1.5)
+        pause(1.5)
         self.qmp.keys("meta_l", "pgup")  # back to workspace 1
-        time.sleep(1.0)
+        pause(1.0)
         # the overview: scale arranges the windows inside the card
         self.qmp.keys("meta_l")
-        time.sleep(1.5)
+        pause(1.5)
         self.stable_screen(20)
         self.shot("fallback-overview")
         # the right neighbour peeks in: click it -> workspace 2 (scale restarts)
@@ -1098,9 +1146,9 @@ class Suite:
         self.shot("fallback-overview-ws2")
         # scrolling on Activities while scale runs, and back
         self.qmp.scroll(*ACTIVITIES, W, H, "up")
-        time.sleep(1.5)
+        pause(1.5)
         self.qmp.scroll(*ACTIVITIES, W, H, "down")
-        time.sleep(1.5)
+        pause(1.5)
         # pick the window in scale: scale ends and the overview closes
         self.click((640, 380), 1.5)
         self.stable_screen(20)
@@ -1108,9 +1156,9 @@ class Suite:
         # the overview on an empty workspace: no scale at all
         self.close_all_views()
         self.qmp.keys("meta_l")
-        time.sleep(1.5)
+        pause(1.5)
         self.qmp.keys("meta_l")
-        time.sleep(1.0)
+        pause(1.0)
         # log out through logind
         sid = self.sh.out("session_env | sed -n 's/^XDG_SESSION_ID=//p'")
         self.sh.run(f"loginctl terminate-session {sid}")
@@ -1180,6 +1228,7 @@ class Suite:
         "test_app_grid",
         "test_search_launches_app",
         "test_dash_and_running_apps",
+        "test_close_during_the_overview_animation",
         "test_terminal_shortcut",
         "test_workspaces",
         "test_frosted_glass",
