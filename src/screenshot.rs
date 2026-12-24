@@ -7,7 +7,7 @@
 //! clipboard, films to Videos/Screencasts (src/recorder.rs).
 
 use crate::capture::{self, Camera, Frame, Region};
-use crate::markup::{self, Mark, Tool};
+use crate::markup::{self, Mark, Pixels, Tool};
 use crate::recorder::{Film, Recorder, What};
 use crate::soundtrack::Sound;
 use crate::wayfire;
@@ -444,6 +444,8 @@ mod imp {
         pub(super) drawing: Cell<bool>,
         /// a film has none
         pub(super) no_marks: Cell<bool>,
+        /// what a block takes its colour from
+        pub(super) pixels: RefCell<Option<(Option<u64>, Rc<Pixels>)>>,
         /// all of what lies over this and fades
         pub(super) over: glib::WeakRef<gtk::Widget>,
         /// glass that lies over this, and how round it is
@@ -736,14 +738,33 @@ impl Stage {
 
     fn pull_mark(&self, to: (f64, f64)) {
         let i = self.imp();
-        let Some(on) = i.marks.borrow().last().map(|m| m.on) else { return };
+        let Some((on, tool)) = i.marks.borrow().last().map(|m| (m.on, m.mark.tool)) else { return };
         let Some((left, top, scale)) = self.ground(on) else { return };
+        let pixels = (tool == Tool::Blocks).then(|| self.pixels(on)).flatten();
         let mut marks = i.marks.borrow_mut();
         let m = marks.last_mut().expect("just seen");
         m.mark.pull(((to.0 - left) / scale, (to.1 - top) / scale));
+        if let Some(p) = pixels {
+            let each = if on.is_some() { 1.0 } else { p.0 };
+            m.mark.color = p.1.average(m.mark.covers(), each);
+        }
         m.node.replace(None);
         drop(marks);
         self.queue_draw();
+    }
+
+    /// Of the window or the screen, and how many there are to one on it.
+    fn pixels(&self, on: Option<u64>) -> Option<(f64, Rc<Pixels>)> {
+        let i = self.imp();
+        let t = match on {
+            None => i.plain.borrow().clone(),
+            on => i.thumbs.borrow().iter().find(|t| Some(t.id) == on).map(|t| t.texture.clone()),
+        }?;
+        let mut kept = i.pixels.borrow_mut();
+        if kept.as_ref().is_none_or(|k| k.0 != on) {
+            *kept = Some((on, Rc::new(Pixels::of(&t))));
+        }
+        kept.as_ref().map(|k| (t.width() as f64 / self.size().0, k.1.clone()))
     }
 
     /// What goes into the picture of this window, or of the screen.
@@ -1128,11 +1149,12 @@ impl Screenshots {
         };
         let bar = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).visible(false).css_classes(["frosted-glass", "capture-bar"]).build();
         let names = [
-            (Tool::Censor, "Black bar (1)"),
-            (Tool::Pen, "Pen (2)"),
-            (Tool::Highlighter, "Highlighter (3)"),
-            (Tool::Arrow, "Arrow (4)"),
-            (Tool::Box, "Box (5)"),
+            (Tool::Bar, "Black Bar (1)"),
+            (Tool::Blocks, "Pixelate (2)"),
+            (Tool::Pen, "Pen (3)"),
+            (Tool::Highlighter, "Highlighter (4)"),
+            (Tool::Arrow, "Arrow (5)"),
+            (Tool::Box, "Box (6)"),
         ];
         let tools: Vec<(Tool, gtk::ToggleButton)> = names
             .into_iter()
@@ -1339,8 +1361,8 @@ impl Screenshots {
         s.pen.on.set(draws);
         s.pen.tool.set(self.tool.get());
         s.pen.color.set(self.color.get());
-        // a block has the colour of what it covers
-        s.colors.iter().for_each(|c| c.set_sensitive(self.tool.get() != Tool::Censor));
+        // a bar is black, a block has the colour of what it covers
+        s.colors.iter().for_each(|c| c.set_sensitive(!matches!(self.tool.get(), Tool::Bar | Tool::Blocks)));
         s.take.set_tooltip_text(Some(if film { "Record (Enter)" } else { "Take a Screenshot (Enter)" }));
         for (_, st) in &s.layers {
             st.imp().mode.set(mode);
@@ -1378,7 +1400,7 @@ impl Screenshots {
             K::Escape => self.dismiss(),
             K::z if ctrl => s.undo(),
             K::d if !s.film.is_active() => s.draw.set_active(!s.draw.is_active()),
-            K::_1 | K::_2 | K::_3 | K::_4 | K::_5 if s.pen.on.get() => {
+            K::_1 | K::_2 | K::_3 | K::_4 | K::_5 | K::_6 if s.pen.on.get() => {
                 let n = key.to_unicode().and_then(|c| c.to_digit(10)).unwrap_or(1) as usize;
                 s.tools[n - 1].1.set_active(true);
             }
