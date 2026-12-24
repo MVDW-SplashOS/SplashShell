@@ -96,6 +96,9 @@ button.notification-close { min-width: 22px; min-height: 22px; }
   box-shadow: inset 0 0 0 2px alpha(white, 0.55), 0 0 0 1px alpha(black, 0.12);
 }
 .desktop-target.small { border-radius: 18px; }
+/* one of several: a check mark, not a row of buttons */
+.dash-menu modelbutton radio { background: none; border: none; box-shadow: none; outline: none; color: white; -gtk-icon-source: none; }
+.dash-menu modelbutton radio:checked { -gtk-icon-source: -gtk-icontheme("object-select-symbolic"); }
 button.widget-choice { padding: 8px; border-radius: 32px; }
 
 /* ---- folders in the app grid --------------------------------------------- */

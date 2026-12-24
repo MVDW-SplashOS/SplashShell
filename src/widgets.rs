@@ -334,12 +334,19 @@ impl Widgets {
         if let Some(placed) = on {
             let script = desktop(&placed.app).and_then(|a| iconscript::find(&a)).and_then(|s| s.script());
             let sizes = gio::Menu::new();
-            for s in SIZES.iter().filter(|s| script.as_ref().is_some_and(|script| script.draws(s)) && **s != placed.surface) {
-                let label = format!("Make {}", label(s).0);
-                sizes.append(Some(&label), Some(&format!("widget.{}", s.size)));
-                let (placed, s) = (placed.clone(), *s);
-                add(s.size, Box::new(move |this| this.resize(&placed, s)));
+            // all of them, with a mark at the one it has
+            for s in SIZES.iter().filter(|s| **s == placed.surface || script.as_ref().is_some_and(|script| script.draws(s))) {
+                sizes.append(Some(label(s).0), Some(&format!("widget.size::{}", s.size)));
             }
+            let action = gio::SimpleAction::new_stateful("size", Some(glib::VariantTy::STRING), &placed.surface.size.to_variant());
+            let (weak, p) = (Rc::downgrade(self), placed.clone());
+            action.connect_activate(move |_, to| {
+                let to = to.and_then(|v| v.str()).and_then(size).filter(|s| *s != p.surface);
+                if let (Some(this), Some(to)) = (weak.upgrade(), to) {
+                    this.resize(&p, to);
+                }
+            });
+            actions.add_action(&action);
             menu.append_section(None, &sizes);
             let private = gio::Menu::new();
             for (source, what, allowed) in script.iter().flat_map(|s| sources::private(&placed.app, &s.needs)) {
