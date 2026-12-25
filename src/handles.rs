@@ -4,7 +4,9 @@
 //! Electron and LibreOffice speak. Switched in Settings › Desktop.
 //!
 //! Only shown where the app lets its selection be changed. Apps have no signal
-//! for scrolling, so while the points are shown their place is asked for.
+//! for scrolling, so while the points are shown their place is asked for: often
+//! while it changes, so that they move with the text. Surf tells each step of
+//! scrolling: Chromium says where things are only a few times a second.
 
 use crate::desktopicons::settings_path;
 use crate::system::debounced;
@@ -16,7 +18,7 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const KEY: &str = "text-handles";
 const TEXT: &str = "org.a11y.atspi.Text";
@@ -42,6 +44,27 @@ const DROP: i32 = 20;
 const UNSEEN: f64 = 0.005;
 /// How long a call to an app may take.
 const PATIENCE: i32 = 1500;
+/// Between two questions where the ends are, in milliseconds: while they move,
+/// at rest, and after a while at rest.
+const MOVING: u64 = 8;
+const RESTING: u64 = 50;
+const ASLEEP: u64 = 150;
+/// How long they count as moving after the last change.
+const MOVED: Duration = Duration::from_millis(250);
+/// After Surf's last step, until Chromium says the right place again.
+const SETTLED: Duration = Duration::from_millis(400);
+const TIRED: Duration = Duration::from_secs(30);
+/// How often everything is looked at again: is this still selected?
+const AGAIN: Duration = Duration::from_millis(400);
+
+/// How long to wait before asking again, when the last change was so long ago.
+fn pace(still: Duration) -> u64 {
+    match still {
+        s if s < MOVED => MOVING,
+        s if s < TIRED => RESTING,
+        _ => ASLEEP,
+    }
+}
 
 /// A rectangle on the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -202,6 +225,22 @@ struct Shown {
     monitor: gdk::Monitor,
     /// where the ends are, with the line there
     ends: (Tip, Tip),
+    /// the text field or page: points outside it are not shown
+    bounds: Option<Place>,
+}
+
+/// A page that Surf scrolls.
+struct Scroll {
+    /// where the ends were before
+    from: (Tip, Tip),
+    by: (f64, f64),
+}
+
+/// Where the ends are after scrolling that far.
+fn scrolled(ends: (Tip, Tip), (dx, dy): (f64, f64)) -> (Tip, Tip) {
+    let (dx, dy) = (dx.round() as i32, dy.round() as i32);
+    let tip = |(x, line): Tip| (x - dx, Place { x: line.x - dx, y: line.y - dy, ..line });
+    (tip(ends.0), tip(ends.1))
 }
 
 type Tip = (i32, Place);
@@ -237,7 +276,17 @@ struct Handles {
     changing: Cell<bool>,
     /// looks since then that found nothing: a busy app can be too late
     misses: Cell<u8>,
+    /// something is selected, but scrolled to where it has no place
+    away: Cell<bool>,
+    /// when the ends moved last, and when everything was looked at
+    moved: Cell<Instant>,
+    looked: Cell<Instant>,
+    scroll: RefCell<Option<Scroll>>,
+    /// this text stays where it is when the page scrolls
+    fixed: Cell<bool>,
     subscription: RefCell<Option<gio::SignalSubscriptionId>>,
+    /// Surf's steps, on the session bus
+    steps: RefCell<Option<(gio::DBusConnection, gio::SignalSubscriptionId)>>,
     pending: RefCell<Option<glib::SourceId>>,
 }
 
@@ -332,6 +381,10 @@ impl Drop for Handles {
             #[allow(deprecated)]
             self.bus.signal_unsubscribe(s);
         }
+        if let Some((bus, s)) = self.steps.take() {
+            #[allow(deprecated)]
+            bus.signal_unsubscribe(s);
+        }
         if let Some(p) = self.pending.take() {
             p.remove();
         }
@@ -357,7 +410,13 @@ impl Handles {
             look: Cell::new(0),
             changing: Cell::new(false),
             misses: Cell::new(0),
+            away: Cell::new(false),
+            moved: Cell::new(Instant::now()),
+            looked: Cell::new(Instant::now()),
+            scroll: RefCell::default(),
+            fixed: Cell::new(false),
             subscription: RefCell::default(),
+            steps: RefCell::default(),
             pending: RefCell::default(),
         });
         let me = Rc::downgrade(&h);
@@ -368,6 +427,16 @@ impl Handles {
             }
         });
         h.subscription.replace(Some(s));
+        if let Ok(session) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+            let me = Rc::downgrade(&h);
+            #[allow(deprecated)]
+            let s = session.signal_subscribe(None, Some("com.splashos.Surf.Page"), Some("Scrolled"), Some("/com/splashos/Surf/Page"), None, gio::DBusSignalFlags::NONE, move |_, _, _, _, _, step| {
+                if let (Some(h), Some((pid, x, y))) = (me.upgrade(), step.get::<(u32, f64, f64)>()) {
+                    h.page_scrolled(pid, (x, y));
+                }
+            });
+            h.steps.replace(Some((session, s)));
+        }
         for (point, which) in [(&h.first, End::First), (&h.last, End::Last)] {
             let drag = gtk::GestureDrag::new();
             let me = Rc::downgrade(&h);
@@ -410,6 +479,7 @@ impl Handles {
         // (one text can lose its selection because of another)
         let mut all = self.candidates.borrow_mut();
         self.misses.set(0);
+        self.fixed.set(false);
         if !self.changing.replace(true) {
             all.clear();
         }
@@ -425,6 +495,7 @@ impl Handles {
     fn hide(&self) {
         self.look.set(self.look.get() + 1);
         self.shown.take();
+        self.scroll.take();
         for p in [&self.first, &self.last, &self.ghosts.0, &self.ghosts.1] {
             p.hide();
             p.drop.set_opacity(1.0);
@@ -432,10 +503,15 @@ impl Handles {
     }
 
     fn soon(self: &Rc<Self>, ms: u64) {
+        self.later(ms, true);
+    }
+
+    /// Looks at everything, or only at where the ends are.
+    fn later(self: &Rc<Self>, ms: u64, everything: bool) {
         let me = Rc::downgrade(self);
         let id = glib::timeout_add_local_once(Duration::from_millis(ms), move || if let Some(h) = me.upgrade() {
             h.pending.take();
-            glib::spawn_future_local(async move { h.look().await });
+            glib::spawn_future_local(async move { if everything { h.look().await } else { h.keep_up().await } });
         });
         if let Some(old) = self.pending.replace(Some(id)) {
             old.remove();
@@ -503,10 +579,14 @@ impl Handles {
             return None;
         }
         let f = self.origin(&text, f).await?;
-        let ends = (self.tip(&range.0, End::First).await?, self.tip(&range.1, End::Last).await?);
+        let bounds = self.bounds(&text).await;
+        let Some(ends) = self.tips(&range).await else {
+            self.away.set(true);
+            return None;
+        };
         let monitors: Vec<gdk::Monitor> = gdk::Display::default()?.monitors().iter::<gdk::Monitor>().filter_map(Result::ok).collect();
         let monitor = monitors.iter().find(|m| m.connector().as_deref() == Some(f.output.as_str())).or(monitors.first())?.clone();
-        Some(Shown { text, page, range, front: f, monitor, ends })
+        Some(Shown { text, page, range, front: f, monitor, ends, bounds })
     }
 
     /// The one selection there is.
@@ -547,6 +627,10 @@ impl Handles {
 
     async fn count(&self, t: &Text) -> Option<i32> {
         self.ask(t, PROPERTIES, "Get", Some((TEXT, "CharacterCount").to_variant())).await?.child_value(0).as_variant()?.get()
+    }
+
+    async fn tips(&self, range: &(Spot, Spot)) -> Option<(Tip, Tip)> {
+        Some((self.tip(&range.0, End::First).await?, self.tip(&range.1, End::Last).await?))
     }
 
     /// The side of the text at an end of the selection, and its line.
@@ -643,32 +727,97 @@ impl Handles {
         let turn = self.look.get() + 1;
         self.look.set(turn);
         self.changing.set(false);
+        self.looked.set(Instant::now());
+        self.away.set(false);
         let found = self.find().await;
         if self.look.get() != turn || self.drag.borrow().is_some() {
             return;
         }
         let Some(s) = found else {
             self.hide();
+            // it can be scrolled back
+            if self.away.get() {
+                return self.soon(300);
+            }
             // another selection can change that, or another window
             if self.misses.replace(self.misses.get() + 1) < 2 {
                 self.soon(700);
             }
             return;
         };
-        let bounds = self.ask(&s.text, COMPONENT, "GetExtents", Some((WINDOW,).to_variant())).await.and_then(|v| v.child_value(0).get::<(i32, i32, i32, i32)>());
-        if self.look.get() != turn || self.drag.borrow().is_some() {
-            return;
-        }
-        // scrolled out of its text field
-        let inside = |x: i32, y: i32| bounds.is_none_or(|(bx, by, bw, bh)| bw <= 0 || bh <= 0 || (x >= bx - 2 && x <= bx + bw + 2 && y >= by - 2 && y <= by + bh + 2));
-        // moving or scrolling: back when that is over
-        let moving = self.shown.borrow().as_ref().is_some_and(|old| old.front != s.front || old.ends != s.ends);
+        // the window moves: back when that is over
+        let moving = self.shown.borrow().as_ref().is_some_and(|old| old.front != s.front);
         if moving {
             self.first.hide();
             self.last.hide();
             self.shown.replace(Some(s));
             return self.soon(150);
         }
+        if self.shown.borrow().as_ref().is_none_or(|old| old.ends != s.ends) {
+            self.moved.set(Instant::now());
+        }
+        self.scroll.take();
+        self.show(&s);
+        self.misses.set(0);
+        self.shown.replace(Some(s));
+        self.later(pace(self.moved.get().elapsed()), false);
+    }
+
+    /// Moves the points along with their text, when that scrolls.
+    async fn keep_up(self: &Rc<Self>) {
+        let turn = self.look.get();
+        let Some(mut s) = self.shown.borrow().clone() else { return };
+        let still = self.moved.get().elapsed();
+        if self.scroll.borrow().is_none() && still >= MOVED && self.looked.get().elapsed() >= AGAIN {
+            return self.look().await;
+        }
+        let ends = self.tips(&s.range).await;
+        let bounds = if ends.is_some_and(|e| e != s.ends) { self.bounds(&s.text).await } else { s.bounds };
+        if self.look.get() != turn || self.drag.borrow().is_some() {
+            return;
+        }
+        // the page was scrolled, but this did not go along
+        if let Some(scroll) = self.scroll.take() {
+            self.fixed.set(ends == Some(scroll.from) && s.ends != scroll.from);
+        }
+        let Some(ends) = ends else { return self.look().await };
+        if ends != s.ends {
+            self.moved.set(Instant::now());
+            (s.ends, s.bounds) = (ends, bounds);
+            self.show(&s);
+            self.shown.replace(Some(s));
+        }
+        self.later(pace(self.moved.get().elapsed()), false);
+    }
+
+    /// Surf scrolled its page: the points go along at once, and are looked at
+    /// again when it stops.
+    fn page_scrolled(self: &Rc<Self>, pid: u32, (dx, dy): (f64, f64)) {
+        if self.drag.borrow().is_some() || self.fixed.get() {
+            return;
+        }
+        let mut shown = self.shown.borrow_mut();
+        let Some(s) = shown.as_mut().filter(|s| s.page && s.front.pid == i64::from(pid)) else { return };
+        // (what is being asked now is about the place before)
+        self.look.set(self.look.get() + 1);
+        let now = Instant::now();
+        let mut scroll = self.scroll.borrow_mut();
+        let scroll = scroll.get_or_insert(Scroll { from: s.ends, by: (0.0, 0.0) });
+        scroll.by = (scroll.by.0 + dx, scroll.by.1 + dy);
+        s.ends = scrolled(scroll.from, scroll.by);
+        self.show(s);
+        self.moved.set(now);
+        self.later(SETTLED.as_millis() as u64, false);
+    }
+
+    async fn bounds(&self, t: &Text) -> Option<Place> {
+        self.extents(t).await.filter(|b| b.w > 0 && b.h > 0)
+    }
+
+    /// Puts the points at the ends; not at one that is scrolled out of its text
+    /// field or page.
+    fn show(&self, s: &Shown) {
+        let inside = |x: i32, y: i32| s.bounds.is_none_or(|b| x >= b.x - 2 && x <= b.x + b.w + 2 && y >= b.y - 2 && y <= b.y + b.h + 2);
         for (p, which) in [(&self.first, End::First), (&self.last, End::Last)] {
             let (x, line) = *end(&s.ends, which);
             if inside(x, line.y + line.h / 2) {
@@ -677,9 +826,6 @@ impl Handles {
                 p.hide();
             }
         }
-        self.misses.set(0);
-        self.shown.replace(Some(s));
-        self.soon(300);
     }
 
     fn begin(&self, which: End) {
@@ -882,6 +1028,20 @@ mod tests {
         assert_eq!(moved((3, 8), End::First, -1), (0, 8));
         assert_eq!(moved((3, 8), End::Last, 20), (3, 20));
         assert_eq!(moved((3, 8), End::Last, 1), (3, 4));
+    }
+
+    #[test]
+    fn asks_often_while_it_moves() {
+        let at = |ms: u64| pace(Duration::from_millis(ms));
+        assert_eq!([at(0), at(200), at(300), at(29_000), at(31_000)], [MOVING, MOVING, RESTING, RESTING, ASLEEP]);
+    }
+
+    #[test]
+    fn scrolls_along() {
+        let tip = |x, y| (x, Place { x, y, w: 9, h: 20 });
+        // steps of less than a pixel add up
+        let by = (0..10).fold((0.0, 0.0), |by, _| (by.0 + 0.1, by.1 + 4.25));
+        assert_eq!(scrolled((tip(50, 300), tip(90, 320)), by), (tip(49, 257), tip(89, 277)));
     }
 
     #[test]
