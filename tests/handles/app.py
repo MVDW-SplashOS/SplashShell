@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A window with texts to select: app.py GTK-VERSION TITLE STATE-FILE
 
-STATE-FILE: what is selected in every text and where the texts are in the
-window, as JSON, written anew several times a second.
+STATE-FILE: what is selected in every text, where that starts and ends, and
+where the texts are in the window, as JSON, written anew several times a second.
 """
 import json, os, sys
 
@@ -10,7 +10,7 @@ import gi
 
 version, title, state = sys.argv[1:4]
 gi.require_version("Gtk", version)
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import GLib, Graphene, Gtk, Pango  # noqa: E402
 
 FOUR = version == "4.0"
 
@@ -50,6 +50,31 @@ def place(widget):
     return [x, y, widget.get_allocated_width(), widget.get_allocated_height()]
 
 
+def tips(widget, chosen):
+    """Where the selection starts and ends in the window, to the pixel (GTK 4)."""
+    if not FOUR or not chosen:
+        return None
+    if widget is area:
+        def x(at):
+            r = area.get_iter_location(area.get_buffer().get_iter_at_offset(at))
+            return area, area.buffer_to_window_coords(Gtk.TextWindowType.WIDGET, r.x, r.y)[0]
+    elif widget is label:
+        def x(at):
+            index = len(label.get_text()[:at].encode())
+            return label, label.get_layout_offsets()[0] + label.get_layout().index_to_pos(index).x / Pango.SCALE
+    else:
+        text = widget.get_delegate()
+
+        def x(at):
+            return text, text.compute_cursor_extents(at)[0].origin.x
+    found = []
+    for at in chosen:
+        inside, px = x(at)
+        known, p = inside.compute_point(window, Graphene.Point().init(px, 0))
+        found.append(p.x if known else None)
+    return found
+
+
 def tell():
     def ends(widget):
         found = (widget.get_buffer() if widget is area else widget).get_selection_bounds()
@@ -57,7 +82,7 @@ def tell():
             return None
         return [i.get_offset() for i in found] if widget is area else list(found)[-2:]
 
-    now = {name: {"selected": ends(w), "place": place(w)} for name, w in texts.items()}
+    now = {name: {"selected": ends(w), "place": place(w), "tips": tips(w, ends(w))} for name, w in texts.items()}
     with open(state + ".new", "w") as f:
         json.dump(now, f)
     os.rename(state + ".new", state)

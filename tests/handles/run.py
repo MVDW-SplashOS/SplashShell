@@ -319,6 +319,10 @@ def test_points_at_both_ends(t):
         first, last = t.d.points()
         assert abs(first[0] + TIP["first"] - start[0]) < 14, (name, first, start)
         assert abs(last[0] + TIP["last"] - end[0]) < 14, (name, last, end)
+        exact = t.read()[name]["tips"]
+        if exact:  # (a whole character is chosen, so the pointer is only near it)
+            found = [first[0] + TIP["first"] - t.corner()[0], last[0] + TIP["last"] - t.corner()[0]]
+            assert all(abs(a - b) <= 2 for a, b in zip(found, exact)), (name, "points at", found, "selected", exact)
         for x, y in (first, last):
             assert 0 < y + DROP["first"][1] - start[1] < 40, (name, "not below the text", y, start)
 
