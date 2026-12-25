@@ -86,7 +86,7 @@ pub fn follow() {
         }
         let on = watch.borrow().is_some();
         if choice.menu != on {
-            watch.replace(choice.menu.then(|| Watch::new(|event| glib::MainContext::default().invoke(move || open(event)))));
+            watch.replace(choice.menu.then(|| Watch::new(crate::wayfire::windows::MAXIMIZE, |event| glib::MainContext::default().invoke(move || open(event)))));
         }
     };
     apply();

@@ -16,6 +16,14 @@
  *                                   "height" on the monitor), "fullscreen", "above", "sticky", "tile",
  *                                   "workspace" (with "by"), "output" (with
  *                                   "name")
+ *   splash-windows/watch-right      this connection hears of each right click
+ *                                   on a window from now on: {"event":
+ *                                   "splash-windows-right", "id", "output",
+ *                                   "x", "y"} (on the monitor), and then of
+ *                                   the first thing done elsewhere:
+ *                                   "splash-windows-elsewhere". For the logins
+ *                                   that Passwords offers at a field; a click
+ *                                   on those is not elsewhere.
  */
 #include <wayfire/core.hpp>
 #include <wayfire/output.hpp>
@@ -79,7 +87,56 @@ class window_manager_t : public wf::window_manager_t
 class splash_windows_t : public wf::plugin_interface_t
 {
     wf::shared_data::ref_ptr_t<wf::ipc::method_repository_t> ipc_repo;
-    std::vector<wf::ipc::client_interface_t*> watchers;
+    std::vector<wf::ipc::client_interface_t*> watchers, right_watchers;
+    /** There was a right click, and nothing after it yet. */
+    bool right = false;
+
+    void right_click(wf::pointf_t at)
+    {
+        auto view   = wf::toplevel_cast(wf::get_core().get_view_at(at));
+        auto output = view ? view->get_output() : nullptr;
+        if (!output)
+        {
+            return;
+        }
+
+        const auto layout = output->get_layout_geometry();
+        wf::json_t event;
+        event["event"]  = "splash-windows-right";
+        event["id"]     = view->get_id();
+        event["output"] = output->to_string();
+        event["x"] = int(at.x - layout.x);
+        event["y"] = int(at.y - layout.y);
+        for (auto client : right_watchers)
+        {
+            right |= client->send_json(event);
+        }
+    }
+
+    void elsewhere()
+    {
+        if (!right)
+        {
+            return;
+        }
+
+        right = false;
+        wf::json_t event;
+        event["event"] = "splash-windows-elsewhere";
+        for (auto client : right_watchers)
+        {
+            client->send_json(event);
+        }
+    }
+
+    void pressed_at(wf::pointf_t at)
+    {
+        auto view = right ? wf::get_core().get_view_at(at) : nullptr;
+        if (!view || (view->get_app_id() != "splash-passwords"))
+        {
+            elsewhere();
+        }
+    }
 
     /** The last press, and whether it became a click. */
     struct
@@ -117,6 +174,15 @@ class splash_windows_t : public wf::plugin_interface_t
         [=] (wf::input_event_signal<wlr_pointer_button_event> *ev)
     {
         const auto at = wf::get_core().get_cursor_position();
+        if (!right_watchers.empty() && (ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED))
+        {
+            pressed_at(at);
+            if (ev->event->button == BTN_RIGHT)
+            {
+                right_click(at);
+            }
+        }
+
         if (ev->event->button != BTN_LEFT)
         {
             last.clicked = false;
@@ -133,6 +199,7 @@ class splash_windows_t : public wf::plugin_interface_t
         [=] (wf::post_input_event_signal<wlr_touch_down_event> *ev)
     {
         const auto at = wf::get_core().get_touch_position(ev->event->touch_id);
+        pressed_at(at);
         press(wf::get_core().get_view_at(at), at);
     };
 
@@ -147,12 +214,16 @@ class splash_windows_t : public wf::plugin_interface_t
         [=] (wf::input_event_signal<wlr_keyboard_key_event>*)
     {
         last.clicked = false;
+        elsewhere();
     };
 
     wf::signal::connection_t<wf::ipc::client_disconnected_signal> on_gone =
         [=] (wf::ipc::client_disconnected_signal *ev)
     {
-        watchers.erase(std::remove(watchers.begin(), watchers.end(), ev->client), watchers.end());
+        for (auto all : {&watchers, &right_watchers})
+        {
+            all->erase(std::remove(all->begin(), all->end(), ev->client), all->end());
+        }
     };
 
     bool open_menu(wayfire_toplevel_view view)
@@ -223,6 +294,17 @@ class splash_windows_t : public wf::plugin_interface_t
         if (client && (std::find(watchers.begin(), watchers.end(), client) == watchers.end()))
         {
             watchers.push_back(client);
+        }
+
+        return wf::ipc::json_ok();
+    };
+
+    wf::ipc::method_callback_full ipc_watch_right =
+        [=] (const wf::json_t&, wf::ipc::client_interface_t *client) -> wf::json_t
+    {
+        if (client && (std::find(right_watchers.begin(), right_watchers.end(), client) == right_watchers.end()))
+        {
+            right_watchers.push_back(client);
         }
 
         return wf::ipc::json_ok();
@@ -390,12 +472,14 @@ class splash_windows_t : public wf::plugin_interface_t
         wf::get_core().connect(&on_key);
         ipc_repo->connect(&on_gone);
         ipc_repo->register_method("splash-windows/watch", ipc_watch);
+        ipc_repo->register_method("splash-windows/watch-right", ipc_watch_right);
         ipc_repo->register_method("splash-windows/do", ipc_do);
     }
 
     void fini() override
     {
         ipc_repo->unregister_method("splash-windows/watch");
+        ipc_repo->unregister_method("splash-windows/watch-right");
         ipc_repo->unregister_method("splash-windows/do");
         wf::get_core().default_wm = std::make_unique<wf::window_manager_t>();
     }

@@ -131,6 +131,12 @@ like GNOME. The same binary is also the login screen
   GTK 4 needs the additions in the gtk4 recipe. Not for passwords, and not
   where an app does not let its selection be changed. Settings › Desktop
   switches it.
+- **Logins at a field** (`src/handles/logins.rs`) - a right click on a field
+  to sign in with, in any app, and Passwords offers its logins next to it. The
+  `splash-windows` plugin tells of the click and the accessibility bus what is
+  there; Passwords only hears where the field is and of which site. Tested with
+  Discord in Vesktop (Electron, a Flatpak). Not in Surf, that fills in logins
+  itself, and only while the points at selected text are on.
 - **Workspaces** - dynamic like GNOME's (the used ones plus one empty one,
   kept by the plugin). `Super+Page Up/Down`
   or `Ctrl+Alt+Left/Right` switch, in the overview too, with `Shift` the

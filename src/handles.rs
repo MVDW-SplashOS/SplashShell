@@ -8,6 +8,8 @@
 //! while it changes, so that they move with the text. Surf tells each step of
 //! scrolling: Chromium says where things are only a few times a second.
 
+mod logins;
+
 use crate::desktopicons::settings_path;
 use crate::system::debounced;
 use crate::wayfire;
@@ -356,6 +358,7 @@ fn switch() {
 /// On and off now, and when it is switched.
 pub fn follow() {
     switch();
+    logins::follow();
     let file = gio::File::for_path(settings_path());
     if let Ok(m) = file.monitor(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
         let changed = debounced(200, switch);

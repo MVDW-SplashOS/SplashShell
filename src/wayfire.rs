@@ -238,8 +238,13 @@ pub mod windows {
         call("splash-windows/do", data);
     }
 
-    /// As long as this lives, a click on a maximize button is told instead of
-    /// done; without it the button maximizes.
+    /// A click on a maximize button is told instead of done, as long as
+    /// somebody watches; without it the button maximizes.
+    pub const MAXIMIZE: &str = "splash-windows/watch";
+    /// Right clicks on windows, and what is done after them.
+    pub const RIGHT: &str = "splash-windows/watch-right";
+
+    /// Hears what the plugin tells, as long as this lives.
     pub struct Watch(Arc<Mutex<State>>);
 
     #[derive(Default)]
@@ -249,8 +254,8 @@ pub mod windows {
     }
 
     impl Watch {
-        /// `heard` runs on the watching thread.
-        pub fn new(heard: impl Fn(Value) + Send + 'static) -> Watch {
+        /// `what`: MAXIMIZE or RIGHT. `heard` runs on the watching thread.
+        pub fn new(what: &'static str, heard: impl Fn(Value) + Send + 'static) -> Watch {
             let state = Arc::new(Mutex::new(State::default()));
             let shared = state.clone();
             std::thread::spawn(move || loop {
@@ -262,7 +267,7 @@ pub mod windows {
                         }
                         s.sock = sock.try_clone().ok();
                     }
-                    if send(&mut sock, &json!({ "method": "splash-windows/watch", "data": {} })).is_ok() {
+                    if send(&mut sock, &json!({ "method": what, "data": {} })).is_ok() {
                         while let Ok(event) = recv::<Value>(&mut sock) {
                             // the first is the answer
                             if event["event"].is_string() {

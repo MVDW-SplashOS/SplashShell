@@ -9,6 +9,10 @@ export XDG_SESSION_TYPE=wayland
 export MOZ_ENABLE_WAYLAND=1
 export QT_QPA_PLATFORM=wayland
 export _JAVA_AWT_WM_NONREPARENTING=1
+# Electron and Chromium in a Flatpak cannot ask whether apps should describe
+# their texts (org.a11y.Bus is closed to them), and then do not: no points at
+# selected text, and no logins of Passwords at their fields.
+export ACCESSIBILITY_ENABLED=1
 
 # The system's language settings: greetd passes none on, and without them
 # terminal programs think the terminal cannot show UTF-8.
