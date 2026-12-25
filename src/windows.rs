@@ -15,7 +15,7 @@ use crate::wayfire::windows::{act, Watch};
 use gtk::prelude::*;
 use gtk::{cairo, gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -101,11 +101,20 @@ pub fn follow() {
 
 // ---- the menu -----------------------------------------------------------------
 
+/// Since Wayfire 0.11 places are not whole numbers.
+fn whole<'de, D: Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+    f64::deserialize(d).map(|n| n.round() as i32)
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 struct Rect {
+    #[serde(deserialize_with = "whole")]
     x: i32,
+    #[serde(deserialize_with = "whole")]
     y: i32,
+    #[serde(deserialize_with = "whole")]
     width: i32,
+    #[serde(deserialize_with = "whole")]
     height: i32,
 }
 
@@ -114,7 +123,9 @@ struct Rect {
 struct Asked {
     id: u64,
     output: String,
+    #[serde(deserialize_with = "whole")]
     x: i32,
+    #[serde(deserialize_with = "whole")]
     y: i32,
     /// the monitor without the top bar
     area: Rect,
@@ -544,6 +555,18 @@ mod tests {
         let defaults: serde_json::Map<String, Value> = all.map(|s| (s["key"].as_str().unwrap().into(), s["default"].clone())).collect();
         assert!(["window-minimize", "window-maximize", "window-maximize-click"].iter().all(|k| defaults.contains_key(*k)));
         assert_eq!(Choice::read(&Value::Object(defaults).to_string()), Choice::read("{}"));
+    }
+
+    /// Wayfire 0.10 told whole numbers, 0.11 tells fractions.
+    #[test]
+    fn places_of_any_wayfire() {
+        let told = |event: &str| serde_json::from_str::<Asked>(event).unwrap();
+        let rest = r#""event": "splash-windows-menu", "id": 58, "output": "Virtual-1", "slot": 0, "above": false, "sticky": false, "workspace": 0, "workspaces": 2, "outputs": ["Virtual-1"]"#;
+        let old = told(&format!(r#"{{{rest}, "x": 1480, "y": 280, "area": {{"x": 0, "y": 32, "width": 1920, "height": 1168}}}}"#));
+        let new = told(&format!(r#"{{{rest}, "x": 1479.6, "y": 280.0, "area": {{"x": 0.0, "y": 32.0, "width": 1920.0, "height": 1168.0}}}}"#));
+        for asked in [old, new] {
+            assert_eq!((asked.x, asked.y, asked.area), (1480, 280, Rect { x: 0, y: 32, width: 1920, height: 1168 }));
+        }
     }
 
     #[test]
