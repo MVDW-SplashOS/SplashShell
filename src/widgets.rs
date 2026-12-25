@@ -180,8 +180,7 @@ impl Widgets {
         }
     }
 
-    /// For the overview without the plugin, which is drawn by the
-    /// background.
+    /// For the overview, which hides them.
     pub fn set_opacity(&self, opacity: f64) {
         self.layer.set_opacity(opacity);
         self.layer.set_can_target(opacity == 1.0);

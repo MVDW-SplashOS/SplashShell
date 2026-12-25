@@ -23,8 +23,9 @@
  * shader (GLES); without GLES the corners are masked in the backdrop colour.
  *
  * Scrolling switches workspaces like GNOME: anywhere in the overview, and
- * with the scroll_modifier (Super) held on the desktop. Middle-clicking a
- * window in the overview closes it.
+ * with the scroll_modifier (Super) held on the desktop. The window under the
+ * pointer has GNOME's close button on its corner; middle-clicking a window
+ * closes it too.
  *
  * IPC (for splash-shell):
  *   splash-overview/open, /close, /toggle   ({} or {"output-id": N})
@@ -76,6 +77,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <utility>
 
 namespace splash
 {
@@ -398,10 +400,80 @@ class card_stream_node_t : public wf::scene::node_t
     }
 };
 
+/* ---- the close button on a window ----------------------------------------- */
+
+/* GNOME's .window-close: a 30px circle, its middle on the window's top right
+ * corner; around it room for the shadow */
+static constexpr int CLOSE_SIZE   = 30;
+static constexpr int CLOSE_SHADOW = 5;
+static constexpr double CLOSE_FADE_MS = 150;
+
+struct close_button_t
+{
+    wf::pointf_t center = {0, 0}; // output-local
+    double alpha = 0;
+    bool hovered = false;
+
+    wf::geometry_t box() const
+    {
+        double r = CLOSE_SIZE / 2.0 + CLOSE_SHADOW;
+        return {center.x - r, center.y - r, 2 * r, 2 * r};
+    }
+
+    bool contains(wf::pointf_t p) const
+    {
+        return std::hypot(p.x - center.x, p.y - center.y) <= CLOSE_SIZE / 2.0;
+    }
+
+    bool operator ==(const close_button_t& o) const
+    {
+        return (center.x == o.center.x) && (center.y == o.center.y) && (alpha == o.alpha) &&
+               (hovered == o.hovered);
+    }
+};
+
+static std::unique_ptr<wf::owned_texture_t> draw_close_button(double scale, bool hovered)
+{
+    const double size = CLOSE_SIZE + 2 * CLOSE_SHADOW, c = size / 2, r = CLOSE_SIZE / 2.0;
+    int pixels   = std::max(1, (int)std::ceil(size * scale));
+    auto surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pixels, pixels);
+    auto cr = cairo_create(surface);
+    cairo_scale(cr, pixels / size, pixels / size);
+    for (int i = CLOSE_SHADOW - 1; i > 0; i--)
+    {
+        cairo_arc(cr, c, c + 1, r + i - 1, 0, 2 * M_PI);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.09);
+        cairo_fill(cr);
+    }
+
+    double grey = hovered ? 0.36 : 0.25;
+    cairo_arc(cr, c, c, r, 0, 2 * M_PI);
+    cairo_set_source_rgb(cr, grey, grey, grey + 0.01);
+    cairo_fill(cr);
+
+    // the cross of window-close-symbolic
+    const double x = 4.5;
+    cairo_set_source_rgb(cr, 1, 1, 1);
+    cairo_set_line_width(cr, 2);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_move_to(cr, c - x, c - x);
+    cairo_line_to(cr, c + x, c + x);
+    cairo_move_to(cr, c + x, c - x);
+    cairo_line_to(cr, c - x, c + x);
+    cairo_stroke(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    auto texture = std::make_unique<wf::owned_texture_t>(surface);
+    cairo_surface_destroy(surface);
+    return texture;
+}
+
 /* ---- the strip of workspace cards ---------------------------------------- */
 
 struct wall_state_t
 {
+    close_button_t close_button;
+
     wf::geometry_t viewport; // wall coordinates shown on the output
     int gap_wall = 0;        // gap between workspaces, wall coordinates
     double progress = 0;     // 0 = desktop, 1 = overview (radius, dimming)
@@ -569,6 +641,12 @@ class card_wall_node_t : public wf::scene::node_t
 
                 self->render_rounded(data, self->buffers[i].get_texture(), t, THUMB_RADIUS, 1.0, st.progress);
             }
+
+            if (st.close_button.alpha > 0)
+            {
+                data.pass->add_texture(self->close_texture(data.target.scale, st.close_button.hovered),
+                    data.target, st.close_button.box() + wf::origin(out), data.damage, st.close_button.alpha);
+            }
         }
 
         void compute_visibility(wf::output_t *output, wf::regionf_t&) override
@@ -594,6 +672,24 @@ class card_wall_node_t : public wf::scene::node_t
     /* corner mask: the backdrop colour with a transparent disc, 2r x 2r */
     std::unique_ptr<wf::owned_texture_t> corner_tex;
     int corner_tex_radius = 0;
+
+    /* the close button, without and with the pointer on it */
+    std::unique_ptr<wf::owned_texture_t> close_tex[2];
+    double close_tex_scale = 0;
+
+    std::shared_ptr<wf::texture_t> close_texture(double scale, bool hovered)
+    {
+        if (close_tex_scale != scale)
+        {
+            close_tex[0]    = draw_close_button(scale, false);
+            close_tex[1]    = draw_close_button(scale, true);
+            close_tex_scale = scale;
+        }
+
+        auto tex = close_tex[hovered]->get_texture();
+        tex->set_filter_mode(WLR_SCALE_FILTER_BILINEAR);
+        return tex;
+    }
 
     card_wall_node_t(wf::output_t *output, wall_state_t *state) : node_t(false), output(output),
         state(state)
@@ -738,6 +834,12 @@ class card_wall_node_t : public wf::scene::node_t
     void damage_screen()
     {
         wf::scene::damage_node(shared_from_this(), get_bounding_box());
+    }
+
+    /* One place on the output (output-local) looks different. */
+    void damage_box(wf::geometry_t box)
+    {
+        wf::scene::damage_node(shared_from_this(), box + wf::origin(get_bounding_box()));
     }
 
     void gen_render_instances(std::vector<wf::scene::render_instance_uptr>& instances,
@@ -908,6 +1010,14 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
     std::map<wayfire_toplevel_view, std::pair<spread_t, spread_t>> spread_anim;
 
     wf::wl_idle_call idle_normalize;
+    wf::wl_idle_call idle_respread;
+
+    /* the close button: on the window the pointer is on */
+    bool pointer_inside = false; // not on the shell's search field, dash, ...
+    wayfire_toplevel_view close_view  = nullptr;
+    wayfire_toplevel_view close_asked = nullptr; // closed here: its question is shown
+    bool close_pressed = false;
+    std::chrono::steady_clock::time_point close_last; // the fade's previous frame
 
   public:
     wf::plugin_activation_data_t grab_interface = {
@@ -945,6 +1055,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         }
 
         idle_normalize.disconnect();
+        idle_respread.disconnect();
     }
 
     bool is_active() const
@@ -1148,6 +1259,141 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         view->get_transformed_node()->rem_transformer(TRANSFORMER_NAME);
     }
 
+    /* ---- the close button ---------------------------------------------------- */
+
+    /* the window's top right corner (without its shadow), output-local */
+    wf::pointf_t corner_of(wayfire_toplevel_view view)
+    {
+        auto g = view->get_geometry();
+        wf::pointf_t corner = {g.x + g.width, g.y};
+        if (auto tr = view->get_transformed_node()->get_transformer<wf::scene::view_2d_transformer_t>(
+            TRANSFORMER_NAME))
+        {
+            corner = tr->to_global(corner);
+        }
+
+        auto r    = ws_rect(current_ws());
+        auto vp   = state.viewport;
+        auto size = output->get_screen_size();
+        return {(r.x + corner.x - vp.x) * size.width / vp.width,
+            (r.y + corner.y - vp.y) * size.height / vp.height};
+    }
+
+    bool on_close_button(wf::pointf_t local)
+    {
+        return close_view && state.close_button.contains(local);
+    }
+
+    /* Which window has the button: as in GNOME only once the windows stand
+     * still, and none during a drag. */
+    void update_hover()
+    {
+        wayfire_toplevel_view view = nullptr;
+        bool on_button = false;
+        if (is_active() && !animating && pointer_inside && !drag_helper->view)
+        {
+            auto local = local_cursor();
+            auto ws    = workspace_at(local);
+            on_button  = on_close_button(local);
+            if (on_button)
+            {
+                // half of it is beside the window
+                view = close_view;
+            } else if (ws.has_value() && (*ws == current_ws()))
+            {
+                view = wf::find_output_view_at(output, to_current_ws(local));
+            }
+
+            if (view && (view->role != wf::VIEW_ROLE_TOPLEVEL))
+            {
+                view = nullptr;
+            }
+        }
+
+        auto next = state.close_button;
+        if (view && (view != close_view))
+        {
+            next.center = corner_of(view);
+            next.alpha  = 0;
+            on_button   = next.contains(local_cursor());
+        }
+
+        if (view != close_view)
+        {
+            close_view = view;
+            close_last = {};
+            output->render->schedule_redraw();
+        }
+
+        next.hovered = on_button;
+        set_close_button(next);
+    }
+
+    void set_close_button(close_button_t next)
+    {
+        auto old = state.close_button;
+        state.close_button = next;
+        if (wall_node && !(old == next))
+        {
+            wall_node->damage_box(old.box());
+            wall_node->damage_box(next.box());
+        }
+    }
+
+    /* the windows start to move: the button is gone at once */
+    void drop_close_button()
+    {
+        close_view    = nullptr;
+        close_pressed = false;
+        auto next = state.close_button;
+        next.alpha   = 0;
+        next.hovered = false;
+        set_close_button(next);
+    }
+
+    /* Every frame: the fade, and the corner of a window that changes its size. */
+    void close_button_frame()
+    {
+        auto next = state.close_button;
+        double to = close_view ? 1.0 : 0.0;
+        if (close_view)
+        {
+            next.center = corner_of(close_view);
+        }
+
+        if (next.alpha != to)
+        {
+            auto now    = std::chrono::steady_clock::now();
+            double step = (close_last == std::chrono::steady_clock::time_point{}) ? 0.0 :
+                std::chrono::duration<double, std::milli>(now - close_last).count() / CLOSE_FADE_MS;
+            close_last = now;
+            // Reduced Animations: there at once
+            step = (duration_ms > 0) ? step : 1.0;
+            next.alpha = (to > next.alpha) ? std::min(to, next.alpha + step) : std::max(to, next.alpha - step);
+            output->render->schedule_redraw();
+        }
+
+        set_close_button(next);
+    }
+
+    void close_window(wayfire_toplevel_view view)
+    {
+        close_asked = view;
+        view->close();
+    }
+
+    void handle_pointer_enter(wf::pointf_t) override
+    {
+        pointer_inside = true;
+        update_hover();
+    }
+
+    void handle_pointer_leave() override
+    {
+        pointer_inside = false;
+        update_hover();
+    }
+
     /* ---- activation --------------------------------------------------------- */
 
     bool open()
@@ -1194,6 +1440,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
         closing = false;
         focus_on_close = nullptr;
+        close_asked    = nullptr;
         auto targets = spread_targets();
         for (auto& [view, spread] : targets)
         {
@@ -1295,6 +1542,12 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             }
         }
 
+        if (!closing && !animating && spread_anim.empty() && (vp_from == vp_to) && (p_from == p_to))
+        {
+            return; // everything is in its place already
+        }
+
+        drop_close_button();
         anim_ms   = 0;
         anim_last = {};
         animating = true;
@@ -1325,6 +1578,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
     {
         if (!animating)
         {
+            close_button_frame();
             return;
         }
 
@@ -1354,6 +1608,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
 
             // the workspaces wait for the animation to end
             schedule_normalize();
+            update_hover();
         }
 
         output->render->schedule_redraw();
@@ -1380,7 +1635,10 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         closing   = false;
         animating = false;
         button_pressed = false;
+        close_asked    = nullptr;
+        drop_close_button();
         input_grab->ungrab_input();
+        pointer_inside = false;
         output->deactivate_plugin(&grab_interface);
         output->render->rem_effect(&pre_frame);
         if (wall_node)
@@ -1557,7 +1815,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             {
                 if (auto view = wf::find_output_view_at(output, to_current_ws(local)))
                 {
-                    view->close();
+                    close_window(view);
                 }
             }
 
@@ -1575,6 +1833,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
     void handle_pointer_motion(wf::pointf_t position, uint32_t) override
     {
         handle_motion(position);
+        update_hover();
     }
 
     void handle_touch_down(uint32_t, int finger, wf::pointf_t position) override
@@ -1608,6 +1867,12 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         {
             button_pressed = true;
             press_position = local;
+            close_pressed  = on_close_button(local);
+            if (close_pressed)
+            {
+                return;
+            }
+
             drag_helper->set_pending_drag(wf::get_core().get_cursor_position());
             return;
         }
@@ -1618,6 +1883,17 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         }
 
         button_pressed = false;
+        if (std::exchange(close_pressed, false))
+        {
+            // let go beside it: nothing happens
+            if (on_close_button(local))
+            {
+                close_window(close_view);
+            }
+
+            return;
+        }
+
         if (drag_helper->view)
         {
             let_go(false);
@@ -1678,7 +1954,7 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
             return;
         }
 
-        if (!is_active() || !drag_helper->should_start_pending_drag(to))
+        if (!is_active() || close_pressed || !drag_helper->should_start_pending_drag(to))
         {
             return;
         }
@@ -1924,11 +2200,20 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         }
     }
 
-    wf::signal::connection_t<wf::view_mapped_signal> on_view_mapped = [=] (auto)
+    wf::signal::connection_t<wf::view_mapped_signal> on_view_mapped = [=] (wf::view_mapped_signal *ev)
     {
         schedule_normalize();
         if (is_active())
         {
+            // GNOME: a window that was closed here asks something first
+            // ("Save changes?"): go there
+            auto dialog = wf::toplevel_cast(ev->view);
+            if (dialog && close_asked && (dialog->parent == close_asked))
+            {
+                close(dialog);
+                return;
+            }
+
             start_animation(card_viewport(current_ws()), 1.0, spread_targets());
         }
     };
@@ -1945,6 +2230,29 @@ class splash_overview_t : public wf::per_output_plugin_instance_t,
         if (focus_on_close.get() == ev->view.get())
         {
             focus_on_close = nullptr;
+        }
+
+        if (close_asked.get() == ev->view.get())
+        {
+            close_asked = nullptr;
+        }
+
+        if (close_view.get() == ev->view.get())
+        {
+            drop_close_button();
+        }
+
+        // the others take its place
+        auto toplevel = wf::toplevel_cast(ev->view);
+        if (is_active() && toplevel && (toplevel->role == wf::VIEW_ROLE_TOPLEVEL))
+        {
+            idle_respread.run_once([=] ()
+            {
+                if (is_active() && !drag_helper->view)
+                {
+                    start_animation(card_viewport(current_ws()), 1.0, spread_targets());
+                }
+            });
         }
 
         schedule_normalize();

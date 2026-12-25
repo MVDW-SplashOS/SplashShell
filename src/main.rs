@@ -406,9 +406,10 @@ fn start(app: &adw::Application) {
         });
     }
 
-    // overview open/close: the top bar goes transparent; without the plugin
-    // the primary's backdrop also turns into the workspace card (in step
-    // with scale's own animation)
+    // overview open/close: the top bar goes transparent, and the widgets and
+    // the icons of the desktop fade out (the cards show windows only);
+    // without the plugin the primary's backdrop also turns into the workspace
+    // card (in step with scale's own animation)
     {
         let weak = Rc::downgrade(&shell);
         let anim: Rc<RefCell<Option<adw::TimedAnimation>>> = Rc::default();
@@ -416,9 +417,6 @@ fn start(app: &adw::Application) {
         overview.connect_open(move |open| {
             let Some(shell) = weak.upgrade() else { return };
             shell.bar.set_overview(open);
-            if plugin {
-                return;
-            }
             let Some(wall) = shell.backgrounds.wall_for(&shell.primary()) else { return };
             if let Some(a) = anim.borrow_mut().take() {
                 a.skip();
@@ -426,7 +424,9 @@ fn start(app: &adw::Application) {
             let (w, p, widgets, icons) = (wall.clone(), progress.clone(), shell.widgets.clone(), shell.icons.clone());
             let target = adw::CallbackAnimationTarget::new(move |v| {
                 p.set(v);
-                w.set_overview(v);
+                if !plugin {
+                    w.set_overview(v);
+                }
                 widgets.set_opacity(1.0 - v.clamp(0.0, 1.0));
                 icons.set_opacity(1.0 - v.clamp(0.0, 1.0));
             });

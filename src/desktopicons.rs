@@ -403,7 +403,7 @@ impl DesktopIcons {
         }
     }
 
-    /// For the overview without the plugin, which is drawn by the background.
+    /// For the overview, which hides them.
     pub fn set_opacity(&self, opacity: f64) {
         self.opacity.set(opacity);
         for s in self.shown.borrow().iter() {

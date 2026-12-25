@@ -44,7 +44,9 @@ like GNOME. The same binary is also the login screen
   the dash: favorites (Surf, Files, Media, Store, Terminal, Settings) | running apps | app grid.
   With more than two workspaces a strip of workspace thumbnails sits above
   the card (click one to switch). Scrolling switches workspaces;
-  middle-clicking a window closes it. Dash and app grid icons have GNOME's
+  the window under the pointer has GNOME's close button on its corner, and
+  middle-clicking a window closes it too. The desktop's widgets and icons
+  are hidden while the overview is open. Dash and app grid icons have GNOME's
   right-click menu (Open / New Window, Pin to Dash / Unpin, Quit; pins are
   kept in `~/.config/splash-shell/favorites`), middle-click opens a new
   window. The app grid is paged sideways like GNOME's (rows x columns picked
@@ -157,7 +159,8 @@ closes), click a neighbour to slide to it, drag a window onto another card or
 thumbnail to move it there (it shrinks and gets see-through; only its workspace
 changes, never its place on the screen), click empty space or the current
 thumbnail to close, scroll to switch workspaces (on the desktop
-with Super held), middle-click a window to close it; while it is open it
+with Super held), middle-click a window to close it, or use the close button
+that appears on the corner of the window under the pointer; while it is open it
 takes vswitch's keys (`workspace_left` / `workspace_right`), since vswitch
 cannot run then. An open that comes while another plugin holds the output
 (vswitch still sliding, a window being moved) is retried for up to 1.5 s
