@@ -212,6 +212,7 @@ scale also closes the overview.
 | File | Installed as | Role |
 |------|--------------|------|
 | `data/splash-session` | `/usr/bin/splash-session` | session launcher (environment, Flatpak data dirs, `wayfire -c ...`) |
+| `data/splash-session.target` | `/usr/lib/systemd/user/` | started by `wayfire.ini` before the shell; brings up `graphical-session.target`, which xdg-desktop-portal needs. A `~/.config/wayfire.ini` of your own needs the new `shell` line of `[autostart]` |
 | `data/wayfire.ini` | `/usr/share/splashos/wayfire.ini` | default Wayfire config; `~/.config/wayfire.ini` wins |
 | `data/com.splashos.power.gschema.xml` | `/usr/share/glib-2.0/schemas/` | when to sleep and what the power button does (`src/power.rs`, Settings › Power) |
 | `data/10_splashos-input.gschema.override` | `/usr/share/glib-2.0/schemas/` | defaults of the keyboard and touchpad settings, the same as `wayfire.ini` (`src/input.rs` hands the user's to Wayfire) |

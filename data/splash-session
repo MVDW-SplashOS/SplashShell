@@ -31,6 +31,10 @@ export SPLASH_SHELL_INTRO=1
 config="${XDG_CONFIG_HOME:-$HOME/.config}/wayfire.ini"
 [ -f "$config" ] || config=/usr/share/splashos/wayfire.ini
 
+# Left over from an earlier login: the services of that session would keep its
+# WAYLAND_DISPLAY. wayfire.ini starts the target again.
+systemctl --user stop splash-session.target 2>/dev/null
+
 # Wayfire's log into the journal (greetd would discard it): journalctl -t
 # wayfire. splash-shell does not inherit it (Wayfire's autostart points
 # children at /dev/null); wayfire.ini starts it under systemd-cat, so it

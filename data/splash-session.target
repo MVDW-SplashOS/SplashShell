@@ -1,0 +1,9 @@
+# /usr/lib/systemd/user/splash-session.target - the desktop is running.
+# graphical-session.target cannot be started by hand, only through a target
+# like this one. xdg-desktop-portal (since 1.20) refuses to start without it,
+# and then every GTK app waits minutes for the portal before its first window.
+[Unit]
+Description=SplashOS desktop session
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
