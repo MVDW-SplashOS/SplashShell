@@ -1,0 +1,90 @@
+# The points at the ends of selected text, end to end, on every push: the
+# shell and GTK apps in a headless Wayfire (tests/handles/run.py).
+#
+# In Arch Linux, which has the Wayfire and wlroots of the SplashOS image;
+# Ubuntu's are too old. GTK and libadwaita are SplashOS's own: plain GTK does
+# not tell where a character of an entry or a label is (the patch is in the
+# gtk4 recipe of BuildScripts).
+name: text handles
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    timeout-minutes: 30
+    steps:
+      - name: Install Wayfire and what builds the rest
+        run: |
+          pacman -Syu --noconfirm --needed wayfire gtk3 gtk4 gtk4-layer-shell at-spi2-core dbus \
+              python-gobject ttf-dejavu adwaita-icon-theme librsvg appstream mesa \
+              rust gcc pkgconf git patch meson ninja sassc glib2-devel gobject-introspection \
+              wayland-protocols shaderc
+
+      - name: Checkout the shell
+        uses: actions/checkout@v4
+
+      - name: Look up the newest GTK recipe and SplashAdwaita
+        id: libs
+        run: |
+          git clone --depth 1 https://github.com/MVDW-SplashOS/BuildScripts /tmp/buildscripts
+          git clone --depth 1 https://github.com/MVDW-SplashOS/SplashAdwaita /tmp/adwaita
+          gtk="$(ls /tmp/buildscripts/gtk4 | sort -V | tail -n 1)"
+          recipe="$(sha256sum "/tmp/buildscripts/gtk4/$gtk/build/gtk4-gnome.sh" | cut -c1-16)"
+          echo "gtk=$gtk" >> "$GITHUB_OUTPUT"
+          echo "key=libs-$gtk-$recipe-$(git -C /tmp/adwaita rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the built libraries for the next time
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/libs
+          key: ${{ steps.libs.outputs.key }}
+
+      - name: Build GTK and libadwaita the way SplashOS does
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          GTK: ${{ steps.libs.outputs.gtk }}
+          DESTDIR: /tmp/libs
+        run: |
+          mkdir /tmp/gtk
+          cd /tmp/gtk
+          curl -fsSL "https://download.gnome.org/sources/gtk/${GTK%.*}/gtk-$GTK.tar.xz" | tar xJ --strip-components=1
+          sh -e "/tmp/buildscripts/gtk4/$GTK/build/gtk4-gnome.sh"
+          cp -a /tmp/libs/. /
+          cd /tmp/adwaita
+          # points into a sassc that is only there when meson fetched it
+          rm -f subprojects/libsass.wrap
+          meson setup build --prefix=/usr --buildtype=release -Dtests=false -Dexamples=false \
+              -Dintrospection=disabled -Dvapi=false
+          ninja -C build install
+
+      - name: Install them
+        run: |
+          cp -a /tmp/libs/. /
+          glib-compile-schemas /usr/share/glib-2.0/schemas
+          ldconfig
+
+      - name: Build the shell
+        run: cargo build
+
+      - name: Select, drag and look
+        # Wayfire refuses to run as root
+        run: |
+          useradd --create-home tester
+          runuser -u tester -- python3 -B tests/handles/run.py --out /tmp/handles-out
+
+      - name: Keep the pictures and logs of a failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: handles
+          path: /tmp/handles-out

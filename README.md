@@ -315,6 +315,18 @@ and a test in the image's own Wayfire, headless, with virtual monitors:
 
     tests/displays/run.py --root /mnt/image --build plugin/build
 
+The points at the ends of selected text are tried in a real Wayfire too,
+with apps in GTK 3 and 4: select, drag either end, look at the picture *while*
+one is held (two points, never three), over several lines, with the window
+moving, another one in front, on a second monitor, switched off in Settings:
+
+    cargo build && tests/handles/run.py            # about 80 seconds
+    tests/handles/run.py --gtk 4.0 -k held --out /tmp/handles   # some, with pictures
+
+It runs on every push (`.github/workflows/handles.yml`). It needs the GTK and
+libadwaita of SplashOS: plain GTK 4 does not tell where the characters of an
+entry are.
+
 End-to-end tests (`tests/e2e/`) boot the real SplashOS image in QEMU/KVM,
 read-only (`snapshot=on`), and drive it like a user through QMP (keyboard,
 pointer, screenshots) and a root shell on the serial port: login screen
