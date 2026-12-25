@@ -10,6 +10,19 @@ export MOZ_ENABLE_WAYLAND=1
 export QT_QPA_PLATFORM=wayland
 export _JAVA_AWT_WM_NONREPARENTING=1
 
+# The system's language settings: greetd passes none on, and without them
+# terminal programs think the terminal cannot show UTF-8.
+if [ -r /etc/locale.conf ]; then
+    while IFS='=' read -r key value || [ -n "$key" ]; do
+        case "$key" in LANG|LANGUAGE|LC_[A-Z]*) ;; *) continue ;; esac
+        case "$key" in *[!A-Z_]*) continue ;; esac
+        value="${value#[\"\']}"
+        value="${value%[\"\']}"
+        export "$key=$value"
+    done < /etc/locale.conf
+fi
+export LANG="${LANG:-C.UTF-8}"
+
 # the systemd user bus (GLib would find it too; other toolkits may not)
 if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
