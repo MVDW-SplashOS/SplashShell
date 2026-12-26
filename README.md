@@ -87,7 +87,9 @@ like GNOME. The same binary is also the login screen
   `~/.config/splashos/settings/com.splashos.Shell.json`. A double click opens
   one in the file manager; a drive is mounted first (`udisksctl`), its menu
   unmounts it. They can be dragged, keep their place, and make way for
-  widgets, on the same grid.
+  widgets, on the same grid. A rectangle drawn on the wallpaper selects
+  several (Ctrl adds one or takes it away): they move, open and go to the
+  trash together.
 - **New files** (`src/newfile.rs`, the same file as in SplashFiles) - a right
   click on the desktop makes a folder, an empty text file, document or file,
   or a copy of a template: whatever is in `~/Templates` (`XDG_TEMPLATES_DIR`),

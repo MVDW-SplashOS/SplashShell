@@ -168,7 +168,13 @@ button.widget-choice { padding: 8px; border-radius: 32px; }
 }
 .desktop-icon:hover { background-color: alpha(white, 0.14); }
 .desktop-icon:active { background-color: alpha(white, 0.24); }
+.desktop-icon.chosen { background-color: color-mix(in srgb, var(--accent-bg-color) 55%, transparent); }
 .desktop-icon.held { opacity: 0.8; }
+.desktop-band {
+  border-radius: 6px;
+  background-color: color-mix(in srgb, var(--accent-bg-color) 25%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent-bg-color), 0 0 0 1px alpha(black, 0.12);
+}
 
 /* ---- screenshots and recordings ------------------------------------------ */
 .capture-window scrolledwindow { background: none; }
