@@ -56,7 +56,8 @@ like GNOME. The same binary is also the login screen
   searches the apps, and with SplashSearch the files, by name and by what is
   in them (`src/found.rs`): pictures and videos that show it, a video opens at
   that moment. Enter opens the first. It says so when nothing was found, and
-  when not every file was looked at yet.
+  when not every file was looked at yet. Mistyped words find what was meant:
+  apps (`setings`), and files, with "Including results for" above them.
 - **Live app icons** - the clock's icon shows the time (hands and all), the
   calendar's today's date, in the dash and the app grid. Any app can have
   one, animated if it likes, by shipping a script:

@@ -121,7 +121,8 @@ fn begins_a_word(text: &str, q: &str) -> bool {
     text.match_indices(q).any(|(i, _)| !text[..i].ends_with(char::is_alphanumeric))
 }
 
-/// Apps whose name, id, keywords or description match the query.
+/// Apps whose name, id, keywords or description match the query; when there
+/// are none, those with a name or keyword it looks like a mistyped one of.
 pub fn search(query: &str) -> Vec<gio::AppInfo> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -156,8 +157,27 @@ pub fn search(query: &str) -> Vec<gio::AppInfo> {
             Some((score, a))
         })
         .collect();
+    if scored.is_empty() {
+        scored = all().into_iter().filter_map(|a| Some((mistyped(&a, &q)?, a))).collect();
+    }
     scored.sort_by_key(|(s, a)| (*s, a.display_name().to_lowercase()));
     scored.into_iter().map(|(_, a)| a).collect()
+}
+
+/// How many letters are wrong, when every word of the query is like one of the
+/// app's; a mistake in a keyword counts for more than any in the name.
+fn mistyped(app: &gio::AppInfo, q: &str) -> Option<u8> {
+    use splash_search_client::typo::wrong;
+    let keywords = app.downcast_ref::<gio::DesktopAppInfo>().map(|d| d.keywords().join(" ").to_lowercase()).unwrap_or_default();
+    let name = app.display_name().to_lowercase();
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let mut all = 0;
+    for (i, typed) in words.iter().enumerate() {
+        // (the last one is still being typed)
+        let least = |text: &str| text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).filter_map(|w| wrong(typed, w, false).or_else(|| if i + 1 == words.len() { wrong(typed, w, true) } else { None })).min();
+        all += least(&name).or_else(|| least(&keywords).map(|n| n + 10))?;
+    }
+    Some(all.min(255) as u8)
 }
 
 /// Does a Wayland app-id belong to this app?
@@ -202,7 +222,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&apps).unwrap();
         desktop(&apps, "com.splashos.Terminal", "Name=Terminal\nKeywords=terminal;tty;pty;\nStartupWMClass=com.splashos.Terminal");
-        desktop(&apps, "org.example.Editor", "Name=Text Editor\nComment=Write ghostly notes");
+        desktop(&apps, "org.example.Editor", "Name=Text Editor\nComment=Write ghostly notes\nKeywords=drawing;");
         desktop(&apps, "org.example.Ghosts", "Name=Ghosts Prize");
         desktop(&apps, "org.example.Hidden", "Name=Ghost Hidden\nNoDisplay=true");
         desktop(&apps, "com.splashos.Settings", "Name=Settings\nNoDisplay=true");
@@ -222,6 +242,15 @@ mod tests {
         assert_eq!(names(search("example")), ["Ghosts Prize", "Text Editor"]);
         assert!(search("  ").is_empty());
         assert!(search("zzz").is_empty());
+        // not typed quite right: in the name, then in a keyword
+        for (typed, app) in [("temrinal", "Terminal"), ("termnial", "Terminal"), ("terminl", "Terminal"), ("temri", "Terminal"), ("text edtior", "Text Editor"), ("Edtor", "Text Editor")] {
+            assert_eq!(names(search(typed)), [app], "{typed}");
+        }
+        assert_eq!(names(search("drwaing")), ["Text Editor"]);
+        // another word is not a mistake
+        for other in ["tax", "next", "ghastly", "price", "zebra crossing", "text zebra"] {
+            assert!(search(other).is_empty(), "{other}");
+        }
 
         // the terminal, then Settings (hidden from the grid, still a favorite)
         let favs = favorites();

@@ -1468,10 +1468,10 @@ for line in sys.stdin:
         continue
     last = q = v["q"]
     if q == "gone": sys.exit()
-    found = cats if q in ("cat", "cats", "slow") else [one("notes.txt", "document", "name")] if q == "notes" else []
+    found = cats if q in ("cat", "cats", "slow", "caat") else [one("notes.txt", "document", "name")] if q == "notes" else []
     say({{"n": v["n"], "found": [f for f in found if f["why"] != "seen"], "last": False}})
     if q in ("slow", "nothing"): time.sleep(0.6)
-    say({{"n": v["n"], "found": found, "last": True, "scanning": q in ("early", "cats")}})
+    say({{"n": v["n"], "found": found, "last": True, "scanning": q in ("early", "cats"), "meant": "cat" if q == "caat" else None}})
 "#,
                 home.display()
             ),
@@ -1521,6 +1521,14 @@ for line in sys.stdin:
         until("that there may be more", || there("Still looking"));
         assert!(!there("No Results"));
         shot(ov.window.upcast_ref(), "found-pictures");
+
+        // mistyped: said what it is for, until something else is typed
+        assert!(!there("Including results"));
+        ov.search.set_text("caat");
+        until("what was meant", || there("Including results for “cat”") && tiles() == 8);
+        shot(ov.window.upcast_ref(), "found-meant");
+        ov.search.set_text("cats");
+        until("as it was typed", || !there("Including results") && tiles() == 8);
 
         // nothing: said when it is sure, not before
         ov.search.set_text("nothing");

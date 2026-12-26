@@ -38,6 +38,8 @@ pub struct Files {
     pictures: gtk::FlowBox,
     named: gtk::Box,
     files: gtk::Box,
+    /// what else it is for, when what was typed looks like a mistake
+    meant: gtk::Label,
     /// nothing was found, or not everything was looked at yet
     says: gtk::Box,
     says_title: gtk::Label,
@@ -139,6 +141,8 @@ impl Files {
         let files = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let (seen, named) = (part("Pictures and Videos", &pictures), part("Files", &files));
         let widget = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).halign(gtk::Align::Center).width_request(840).css_classes(["found"]).build();
+        let meant = gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).visible(false).css_classes(["found-place", "found-title"]).build();
+        widget.append(&meant);
         widget.append(&seen);
         widget.append(&named);
         let says_title = gtk::Label::builder().label("No Results").css_classes(["title-2"]).build();
@@ -153,6 +157,7 @@ impl Files {
             pictures,
             named,
             files,
+            meant,
             says,
             says_title,
             says_more,
@@ -198,6 +203,7 @@ impl Files {
         let q = q.to_string();
         if q.is_empty() {
             self.show(vec![]);
+            self.meant.set_visible(false);
             self.tell();
             stop(&self.rest);
             let weak = Rc::downgrade(self);
@@ -228,6 +234,7 @@ impl Files {
             if n.is_none() {
                 t.search.take();
                 t.show(vec![]);
+                t.meant.set_visible(false);
                 t.finish(false);
             }
         });
@@ -270,11 +277,15 @@ impl Files {
     fn answer(self: &Rc<Self>, a: Answer) {
         match a {
             // (of the question before: out of date)
-            Answer::Found { n, found, last, scanning } if self.n.get() == Some(n) => {
+            Answer::Found { n, found, last, scanning, meant } if self.n.get() == Some(n) => {
                 // nothing by its name, but what can be seen is still looked
                 // at: no emptiness in between
                 if !found.is_empty() || last {
                     self.show(found);
+                    if let Some(m) = &meant {
+                        self.meant.set_label(&format!("Including results for “{m}”"));
+                    }
+                    self.meant.set_visible(meant.is_some());
                     if self.enter.take() {
                         self.open_first();
                     }
