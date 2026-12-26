@@ -291,8 +291,8 @@ impl Overview {
             let this = this.clone();
             search.connect_search_changed(move |s| {
                 let text = s.text();
-                this.files.ask(&text);
                 if text.is_empty() {
+                    this.files.ask("", false);
                     if this.page.get() == Page::Search {
                         this.set_page(Page::Windows);
                     }
@@ -307,9 +307,8 @@ impl Overview {
             search.connect_activate(move |_| {
                 if let Some(app) = apps::search(&this.search.text()).into_iter().next() {
                     this.launch(&app);
-                } else if let Some(f) = this.files.first() {
-                    found::open(&f);
-                    this.close(true);
+                } else {
+                    this.files.enter(&this.search.text());
                 }
             });
         }
@@ -542,7 +541,7 @@ impl Overview {
             }
         }
         // the answers to come are for nobody
-        self.files.ask("");
+        self.files.ask("", false);
         for f in self.on_open.borrow().iter() {
             f(false);
         }
@@ -1096,6 +1095,7 @@ impl Overview {
             self.results.append(&self.app_tile(app));
         }
         self.results.set_visible(!found.is_empty());
+        self.files.ask(query, !found.is_empty());
         if self.page.get() != Page::Search {
             self.set_page(Page::Search);
         }
@@ -1425,6 +1425,150 @@ mod tests {
         // back to the grid
         pick(&tile("Games").unwrap(), "app.dissolve");
         assert!(tile("Mail").is_some() && tile("Games").is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// Files in the search, with a splash-search that answers what the test
+    /// wants: small pictures, Enter, and what is said when there is nothing.
+    #[test]
+    #[ignore = "needs a display"]
+    fn files_in_the_overview() {
+        let home = std::env::temp_dir().join(format!("splash-found-{}", std::process::id()));
+        for d in ["applications", "bin", "config"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        // what kinds of files there are: without the folders of the system
+        // nobody knows a PNG
+        std::os::unix::fs::symlink("/usr/share/mime", home.join("mime")).unwrap();
+        let app_file = |id: &str, more: &str| std::fs::write(home.join(format!("applications/{id}.desktop")), format!("[Desktop Entry]\nType=Application\nIcon=application-x-executable\n{more}\n")).unwrap();
+        app_file("org.x.Vault", "Name=Vault\nExec=true\nKeywords=authentication;\nComment=An application for locks");
+        // what opens files writes down which
+        let opened = home.join("opened");
+        let opener = home.join("bin/opener");
+        std::fs::write(&opener, format!("#!/bin/sh\necho \"$1\" >> {}\n", opened.display())).unwrap();
+        app_file("org.x.Opener", &format!("Name=Opener\nExec={} %f\nMimeType=image/png;text/plain;\nNoDisplay=true", opener.display()));
+        std::fs::write(home.join("config/mimeapps.list"), "[Default Applications]\nimage/png=org.x.Opener.desktop\ntext/plain=org.x.Opener.desktop\n").unwrap();
+        // The real program forgets small pictures at a new question, and so
+        // does this one: it makes none before the second question.
+        let search = home.join("bin/splash-search");
+        std::fs::write(
+            &search,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, sys, time
+home = "{}"
+def say(v): print(json.dumps(v), flush=True)
+def one(name, kind, why): return {{"path": f"{{home}}/{{name}}", "kind": kind, "why": why, "at": None, "text": ""}}
+cats = [one(f"IMG_{{i}}.png", "picture", "seen") for i in range(8)]
+for line in sys.stdin:
+    v = json.loads(line)
+    open(home + "/asked", "a").write(line)
+    if "small" in v:
+        if last != "cat": say({{"small": v["small"], "at": v["at"], "is": v["small"]}})
+        continue
+    last = q = v["q"]
+    if q == "gone": sys.exit()
+    found = cats if q in ("cat", "cats", "slow") else [one("notes.txt", "document", "name")] if q == "notes" else []
+    say({{"n": v["n"], "found": [f for f in found if f["why"] != "seen"], "last": False}})
+    if q in ("slow", "nothing"): time.sleep(0.6)
+    say({{"n": v["n"], "found": found, "last": True, "scanning": q in ("early", "cats")}})
+"#,
+                home.display()
+            ),
+        )
+        .unwrap();
+        for f in [&opener, &search] {
+            std::fs::set_permissions(f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let dot = gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 40, 30).unwrap();
+        dot.fill(0xe0803000);
+        for i in 0..8 {
+            dot.savev(home.join(format!("IMG_{i}.png")), "png", &[]).unwrap();
+        }
+        std::fs::write(home.join("notes.txt"), "notes").unwrap();
+        std::env::set_var("SPLASH_SEARCH", &search);
+        std::env::set_var("XDG_DATA_HOME", &home);
+        std::env::set_var("XDG_DATA_DIRS", home.join("none"));
+        std::env::set_var("XDG_CONFIG_HOME", home.join("config"));
+        std::env::remove_var("WAYFIRE_SOCKET");
+        gtk::init().unwrap();
+        window(&gtk::Label::new(None)).destroy();
+        let app = adw::Application::new(Some("org.splashos.Test"), gio::ApplicationFlags::NON_UNIQUE);
+        app.register(gio::Cancellable::NONE).unwrap();
+        let monitor = gdk::Display::default().unwrap().monitors().item(0).and_downcast::<gdk::Monitor>().unwrap();
+        let ov = Overview::new(&app, &monitor);
+        ov.window.set_default_size(1280, 800);
+        ov.window.set_decorated(false);
+        ov.open_page(Page::Apps);
+        settle(500);
+        hands(&["manage".into()]);
+        let there = |text: &str| every::<gtk::Label>(&ov.window).iter().any(|l| l.text().starts_with(text));
+        let tiles = || every::<gtk::Button>(&ov.window).into_iter().filter(|b| b.has_css_class("found-tile")).count();
+        let small = || every::<gtk::Picture>(&ov.window).into_iter().filter(|p| p.has_css_class("there")).count();
+        let last = || std::fs::read_to_string(&opened).unwrap_or_default().lines().last().map(String::from).unwrap_or_default();
+        let count = || std::fs::read_to_string(&opened).unwrap_or_default().lines().count();
+
+        // pictures, and not the app with "authentication" and "application"
+        ov.search.set_text("cat");
+        until("the pictures", || tiles() == 8);
+        // (the app grid fades out)
+        until("only the pictures", || there("Pictures and Videos") && !there("Vault"));
+        assert!(!there("Still looking"));
+        assert_eq!(small(), 0);
+        // the same are found by the next letter: the small ones come after all
+        ov.search.set_text("cats");
+        until("the small pictures", || small() == 8);
+        until("that there may be more", || there("Still looking"));
+        assert!(!there("No Results"));
+        shot(ov.window.upcast_ref(), "found-pictures");
+
+        // nothing: said when it is sure, not before
+        ov.search.set_text("nothing");
+        settle(350);
+        assert!(!there("No Results"), "too early");
+        until("nothing", || there("No Results") && tiles() == 0);
+        assert!(!there("Still looking"));
+        shot(ov.window.upcast_ref(), "found-nothing");
+        ov.search.set_text("early");
+        until("not yet", || there("No Results") && there("Still looking"));
+        shot(ov.window.upcast_ref(), "found-early");
+        // an app is a result
+        ov.search.set_text("vault");
+        until("the app", || there("Vault") && !there("No Results"));
+        settle(400);
+        assert!(!there("No Results"));
+        // the program ended: another one answers
+        ov.search.set_text("gone");
+        settle(400);
+        ov.search.set_text("cats");
+        until("a new one", || tiles() == 8);
+
+        // Enter right after the last letter opens what those letters find,
+        // not what is still shown
+        ov.search.set_text("notes");
+        ov.search.emit_activate();
+        assert_eq!(count(), 0);
+        until("the file", || last().ends_with("/notes.txt"));
+        assert!(!ov.open.get());
+        // with the answer there: at once
+        ov.open_page(Page::Apps);
+        ov.search.set_text("cat");
+        until("the pictures", || tiles() == 8);
+        ov.search.emit_activate();
+        until("the picture", || last().ends_with("/IMG_0.png"));
+        // another letter, and closing: Enter is forgotten
+        ov.open_page(Page::Apps);
+        ov.search.set_text("slow");
+        ov.search.emit_activate();
+        settle(200);
+        ov.search.set_text("cats");
+        until("the pictures", || tiles() == 8);
+        ov.search.set_text("slow");
+        ov.search.emit_activate();
+        settle(200);
+        ov.close(true);
+        settle(900);
+        assert_eq!(count(), 2);
         std::fs::remove_dir_all(home).unwrap();
     }
 }

@@ -38,12 +38,28 @@ pub struct Files {
     pictures: gtk::FlowBox,
     named: gtk::Box,
     files: gtk::Box,
+    /// nothing was found, or not everything was looked at yet
+    says: gtk::Box,
+    says_title: gtk::Label,
+    says_more: gtk::Label,
+    /// what was asked last
+    asked: RefCell<String>,
+    /// some app was found
+    apps: Cell<bool>,
+    /// all is said about the question
+    over: Cell<bool>,
+    scanning: Cell<bool>,
+    /// what is shown is about what was typed last
+    fresh: Cell<bool>,
+    /// Enter was pressed before there was an answer
+    enter: Cell<bool>,
     search: RefCell<Option<Search>>,
     /// the question whose answer is waited for
     n: Cell<Option<u64>>,
     typing: RefCell<Option<glib::SourceId>>,
     rest: RefCell<Option<glib::SourceId>>,
-    waiting: RefCell<HashMap<Small, gtk::Picture>>,
+    /// small pictures that are not there yet, and how they were asked for
+    waiting: RefCell<HashMap<Small, (gtk::Picture, (PathBuf, Option<f64>))>>,
     shown: RefCell<Vec<Found>>,
     hooks: RefCell<Option<Hooks>>,
 }
@@ -125,12 +141,27 @@ impl Files {
         let widget = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).halign(gtk::Align::Center).width_request(840).css_classes(["found"]).build();
         widget.append(&seen);
         widget.append(&named);
+        let says_title = gtk::Label::builder().label("No Results").css_classes(["title-2"]).build();
+        let says_more = gtk::Label::builder().label("Still looking through your files. More may be found later.").css_classes(["found-place"]).build();
+        let says = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).halign(gtk::Align::Center).visible(false).build();
+        says.append(&says_title);
+        says.append(&says_more);
+        widget.append(&says);
         let this = Rc::new(Files {
             widget,
             seen,
             pictures,
             named,
             files,
+            says,
+            says_title,
+            says_more,
+            asked: RefCell::default(),
+            apps: Cell::new(false),
+            over: Cell::new(false),
+            scanning: Cell::new(false),
+            fresh: Cell::new(false),
+            enter: Cell::new(false),
             search: RefCell::default(),
             n: Cell::default(),
             typing: RefCell::default(),
@@ -147,13 +178,27 @@ impl Files {
         self.hooks.replace(Some(hooks));
     }
 
-    /// What was typed so far. Empty: nothing is looked for.
-    pub fn ask(self: &Rc<Self>, q: &str) {
+    /// What was typed so far, and whether an app was found by it. Empty:
+    /// nothing is looked for.
+    pub fn ask(self: &Rc<Self>, q: &str, apps: bool) {
+        let q = q.trim();
+        if !q.is_empty() && *self.asked.borrow() == q {
+            // (Enter was faster than the search field)
+            self.apps.set(apps);
+            self.tell();
+            return;
+        }
+        self.asked.replace(q.into());
         stop(&self.typing);
         self.n.set(None);
-        let q = q.trim().to_string();
+        self.enter.set(false);
+        self.over.set(false);
+        self.fresh.set(false);
+        self.apps.set(apps);
+        let q = q.to_string();
         if q.is_empty() {
             self.show(vec![]);
+            self.tell();
             stop(&self.rest);
             let weak = Rc::downgrade(self);
             let rest = glib::timeout_add_local_once(REST, move || {
@@ -167,6 +212,29 @@ impl Files {
         }
         stop(&self.rest);
         // (it gets ready while the word is typed)
+        self.start();
+        let weak = Rc::downgrade(self);
+        let typing = glib::timeout_add_local_once(TYPING, move || {
+            let Some(t) = weak.upgrade() else { return };
+            t.typing.take();
+            let ask = || t.search.borrow_mut().as_mut().and_then(|s| s.ask(&q, None, 60));
+            let n = ask().or_else(|| {
+                // the program is gone: a new one
+                t.search.take();
+                t.start();
+                ask()
+            });
+            t.n.set(n);
+            if n.is_none() {
+                t.search.take();
+                t.show(vec![]);
+                t.finish(false);
+            }
+        });
+        self.typing.replace(Some(typing));
+    }
+
+    fn start(&self) {
         if self.search.borrow().is_none() && available() {
             self.search.replace(Search::start(|a| {
                 glib::idle_add_once(move || {
@@ -176,34 +244,48 @@ impl Files {
                 });
             }));
         }
-        let weak = Rc::downgrade(self);
-        let typing = glib::timeout_add_local_once(TYPING, move || {
-            let Some(t) = weak.upgrade() else { return };
-            t.typing.take();
-            let asked = t.search.borrow_mut().as_mut().map(|s| s.ask(&q, None, 60));
-            match asked {
-                Some(Some(n)) => t.n.set(Some(n)),
-                // the program is gone: a new one at the next letter
-                Some(None) => drop(t.search.take()),
-                None => {}
-            }
-        });
-        self.typing.replace(Some(typing));
+    }
+
+    /// The last answer is there.
+    fn finish(&self, scanning: bool) {
+        self.over.set(true);
+        self.scanning.set(scanning);
+        self.enter.set(false);
+        self.tell();
+    }
+
+    /// What there is to say about what was found.
+    fn tell(&self) {
+        let none = self.shown.borrow().is_empty();
+        if self.over.get() {
+            self.says_title.set_visible(none);
+            self.says_more.set_visible(self.scanning.get());
+            self.says.set_visible(if none { !self.apps.get() } else { self.scanning.get() });
+        } else if self.apps.get() || !none || self.n.get().is_none() && self.typing.borrow().is_none() {
+            // (else it stays until there is an answer: no flicker)
+            self.says.set_visible(false);
+        }
     }
 
     fn answer(self: &Rc<Self>, a: Answer) {
         match a {
             // (of the question before: out of date)
-            Answer::Found { n, found, last } if self.n.get() == Some(n) => {
+            Answer::Found { n, found, last, scanning } if self.n.get() == Some(n) => {
                 // nothing by its name, but what can be seen is still looked
                 // at: no emptiness in between
                 if !found.is_empty() || last {
                     self.show(found);
+                    if self.enter.take() {
+                        self.open_first();
+                    }
+                }
+                if last {
+                    self.finish(scanning);
                 }
             }
             Answer::Found { .. } => {}
             Answer::Small { path, at, is } => {
-                let Some(p) = self.waiting.borrow_mut().remove(&(path, millis(at))) else { return };
+                let Some((p, _)) = self.waiting.borrow_mut().remove(&(path, millis(at))) else { return };
                 if let Some(is) = is {
                     p.set_file(Some(&gio::File::for_path(is)));
                     p.add_css_class("there");
@@ -212,13 +294,28 @@ impl Files {
         }
     }
 
-    /// The best one, for Enter.
-    pub fn first(&self) -> Option<Found> {
-        let shown = self.shown.borrow();
-        shown.first().cloned()
+    /// Opens the best one, as soon as there is an answer to what was typed
+    /// last: what is still shown can be that of the letters before, and the
+    /// search field tells of new ones a little later.
+    pub fn enter(self: &Rc<Self>, q: &str) {
+        self.ask(q, false);
+        self.open_first();
+    }
+
+    fn open_first(self: &Rc<Self>) {
+        if !self.fresh.get() {
+            self.enter.set(!self.over.get());
+            return;
+        }
+        let first = self.shown.borrow().first().cloned();
+        if let Some(f) = first {
+            open(&f);
+            self.done();
+        }
     }
 
     fn show(self: &Rc<Self>, found: Vec<Found>) {
+        self.fresh.set(true);
         let mut pictures: Vec<Found> = vec![];
         let mut files: Vec<Found> = vec![];
         for f in found {
@@ -232,6 +329,13 @@ impl Files {
         let first = if sure(&files) && !sure(&pictures) { [&files, &pictures] } else { [&pictures, &files] };
         let now: Vec<Found> = first.into_iter().flatten().cloned().collect();
         if *self.shown.borrow() == now {
+            // the question made it forget the small pictures that are not
+            // there yet
+            if let Some(s) = &mut *self.search.borrow_mut() {
+                for (path, at) in self.waiting.borrow().values().map(|w| &w.1) {
+                    s.small(path, *at);
+                }
+            }
             return;
         }
         if let Some(h) = &*self.hooks.borrow() {
@@ -253,6 +357,7 @@ impl Files {
         self.seen.set_visible(!pictures.is_empty());
         self.named.set_visible(!files.is_empty());
         self.shown.replace(now);
+        self.tell();
     }
 
     fn button(self: &Rc<Self>, f: &Found, child: &impl IsA<gtk::Widget>, class: &str) -> gtk::Button {
@@ -303,7 +408,7 @@ impl Files {
         let all = gtk::Box::new(gtk::Orientation::Vertical, 6);
         all.append(&over);
         all.append(&label);
-        self.waiting.borrow_mut().insert((f.path.clone(), millis(f.at)), picture);
+        self.waiting.borrow_mut().insert((f.path.clone(), millis(f.at)), (picture, (f.path.clone(), f.at)));
         if let Some(s) = &mut *self.search.borrow_mut() {
             s.small(&f.path, f.at);
         }

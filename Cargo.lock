@@ -925,7 +925,7 @@ dependencies = [
 [[package]]
 name = "splash-search-client"
 version = "0.1.0"
-source = "git+https://github.com/MVDW-SplashOS/SplashSearch#2a3e135a8f63e2596cce391559cd07ce88bfaebe"
+source = "git+https://github.com/MVDW-SplashOS/SplashSearch#ad6bd5ef5dd920a3f5076d986fe091b0faa8341e"
 dependencies = [
  "libc",
  "serde_json",

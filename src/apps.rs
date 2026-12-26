@@ -116,6 +116,11 @@ pub fn all() -> Vec<gio::AppInfo> {
     apps
 }
 
+/// `q` is in it, at the beginning of a word: a cat is not in "application".
+fn begins_a_word(text: &str, q: &str) -> bool {
+    text.match_indices(q).any(|(i, _)| !text[..i].ends_with(char::is_alphanumeric))
+}
+
 /// Apps whose name, id, keywords or description match the query.
 pub fn search(query: &str) -> Vec<gio::AppInfo> {
     let q = query.trim().to_lowercase();
@@ -131,7 +136,7 @@ pub fn search(query: &str) -> Vec<gio::AppInfo> {
             } else if name.contains(&q) {
                 1
             } else {
-                let mut extra = a.id().map(|s| s.to_lowercase()).unwrap_or_default();
+                let mut extra = a.id().map(|s| s.to_lowercase().trim_end_matches(".desktop").to_string()).unwrap_or_default();
                 if let Some(d) = a.downcast_ref::<gio::DesktopAppInfo>() {
                     for k in d.keywords() {
                         extra.push(' ');
@@ -142,7 +147,7 @@ pub fn search(query: &str) -> Vec<gio::AppInfo> {
                     extra.push(' ');
                     extra.push_str(&desc.to_lowercase());
                 }
-                if extra.contains(&q) {
+                if begins_a_word(&extra, &q) {
                     2
                 } else {
                     return None;
@@ -210,7 +215,9 @@ mod tests {
         assert_eq!(names(all()), ["Ghosts Prize", "Terminal", "Text Editor"]);
         // prefix > substring > id/keywords/description, then by name
         assert_eq!(names(search("ghost")), ["Ghosts Prize", "Text Editor"]);
-        assert_eq!(names(search("host")), ["Ghosts Prize", "Text Editor"]);
+        // in the middle of a word only in the name
+        assert_eq!(names(search("host")), ["Ghosts Prize"]);
+        assert!(search("desktop").is_empty());
         assert_eq!(names(search("terminal")), ["Terminal"]);
         assert_eq!(names(search("example")), ["Ghosts Prize", "Text Editor"]);
         assert!(search("  ").is_empty());
