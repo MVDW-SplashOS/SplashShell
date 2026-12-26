@@ -209,9 +209,12 @@ impl Script {
     }
 
     /// Frames a second with this data: what `fps(ctx)` says, else `const FPS`.
-    pub fn rate(&self, surface: &Surface, data: Dynamic) -> Result<u32, String> {
+    /// Where animations are off (`animate`) that constant does not count, but
+    /// the function does: it answers what the user chose for this app, such as
+    /// a second hand that glides.
+    pub fn rate(&self, surface: &Surface, data: Dynamic, animate: bool) -> Result<u32, String> {
         if !self.has_rate {
-            return Ok(self.fps);
+            return Ok(if animate { self.fps } else { 1 });
         }
         let mut ctx = place(surface);
         ctx.insert("data".into(), data);
@@ -701,7 +704,7 @@ pub fn render(args: &[String]) -> Result<(), String> {
         let known = loaded.needs.iter().filter_map(|n| Some((n.clone(), known.as_ref()?.get(n)?.clone()))).collect();
         // the pictures that come with the script
         let pictures = Some(Rc::new(Pictures::new(vec![folder.to_path_buf()])));
-        let rate = loaded.rate(&surface, data.clone()).map_err(wrong)?;
+        let rate = loaded.rate(&surface, data.clone(), true).map_err(wrong)?;
         if loaded.has_rate {
             eprintln!("fps {rate}");
         }
@@ -913,13 +916,16 @@ mod tests {
         assert_eq!(fps("const FPS = 500;"), Ok(30));
         assert_eq!(fps("const FPS = 0;"), Ok(1));
         assert!(fps("const FPS = 1.5;").is_err());
-        let rate = |s: &str, on: bool| {
+        let rate_with = |s: &str, on: bool, animate: bool| {
             let script = Script::parse(&format!("const API = 1; const FPS = 7; {s} fn icon(c, ctx) {{}}")).unwrap();
-            script.rate(&ICON, dynamic(serde_json::json!({ "on": on })))
+            script.rate(&ICON, dynamic(serde_json::json!({ "on": on })), animate)
         };
+        let rate = |s: &str, on: bool| rate_with(s, on, true);
         assert_eq!(rate("", true), Ok(7));
         let smooth = "fn fps(ctx) { if ctx.data.on && ctx.surface == \"icon\" { 90 } else { 0 } }";
         assert_eq!((rate(smooth, true), rate(smooth, false)), (Ok(30), Ok(1)));
+        // animations off: an animation stands still, what the user chose does not
+        assert_eq!((rate_with("", true, false), rate_with(smooth, true, false), rate_with(smooth, false, false)), (Ok(1), Ok(30), Ok(1)));
         assert!(rate("fn fps(ctx) { \"fast\" }", true).is_err());
         assert!(rate("fn fps(ctx) { loop {} }", true).is_err());
         assert!(Script::parse("fn icon(c, ctx) {}").is_err(), "for which API?");

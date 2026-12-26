@@ -197,11 +197,9 @@ fn run(overlay: &gtk::Overlay, area: &gtk::DrawingArea, painter: Painter, surfac
                         renderer,
                     };
                     let mut drawn = script.draw(cr, frame);
-                    if began.get().is_some() {
-                        match script.rate(&surface, source.data()) {
-                            Ok(fps) => rate.set(fps),
-                            Err(e) => drawn = drawn.and(Err(e)),
-                        }
+                    match script.rate(&surface, source.data(), began.get().is_some()) {
+                        Ok(fps) => rate.set(fps),
+                        Err(e) => drawn = drawn.and(Err(e)),
                     }
                     if let Err(e) = &drawn {
                         source.give_up(e);
@@ -241,9 +239,7 @@ fn run(overlay: &gtk::Overlay, area: &gtk::DrawingArea, painter: Painter, surfac
                     });
                     set_live(now.is_some(), face.flatten().map(|f| gio::FileIcon::new(&gio::File::for_path(f)).upcast()));
                     let Some(now) = now else { return };
-                    if animate {
-                        rate.set(now.rate(&surface, source.data()).unwrap_or(1));
-                    }
+                    rate.set(now.rate(&surface, source.data(), animate).unwrap_or(1));
                     let renderer = now.renderer.as_ref().map(|name| Renderer::new(name, redraw.clone()));
                     running.replace(Some((now, renderer)));
                 }
