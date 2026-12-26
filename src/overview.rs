@@ -24,6 +24,7 @@ use crate::appgrid::{AppGrid, Hooks};
 use crate::apps;
 use crate::arriving;
 use crate::folders;
+use crate::found;
 use crate::layout;
 use crate::{iconscript, liveicon, sources, widgets};
 use crate::motion::{ease_out_back, ease_out_cubic, Motion};
@@ -77,6 +78,8 @@ pub struct Overview {
     peek_left: gtk::Button,
     peek_right: gtk::Button,
     results: gtk::FlowBox,
+    /// files, below the apps
+    files: Rc<found::Files>,
     /// the app grid is filled (again) when it is next shown
     grid_stale: Cell<bool>,
     grid: Rc<AppGrid>,
@@ -144,8 +147,12 @@ impl Overview {
             .halign(gtk::Align::Center)
             .build();
         results.add_css_class("app-grid");
+        let files = found::Files::new();
+        let all_results = gtk::Box::new(gtk::Orientation::Vertical, 24);
+        all_results.append(&results);
+        all_results.append(&files.widget);
         let results_scroll = gtk::ScrolledWindow::builder()
-            .child(&results)
+            .child(&all_results)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
 
@@ -215,6 +222,7 @@ impl Overview {
             peek_left: peek_left.clone(),
             peek_right: peek_right.clone(),
             results,
+            files,
             grid_stale: Cell::new(true),
             grid,
             screen: Cell::new((monitor.geometry().width(), monitor.geometry().height())),
@@ -252,6 +260,26 @@ impl Overview {
             });
         }
         {
+            let (done, menu, closing) = (Rc::downgrade(&this), Rc::downgrade(&this), Rc::downgrade(&this));
+            this.files.set_hooks(found::Hooks {
+                done: Box::new(move || {
+                    if let Some(this) = done.upgrade() {
+                        this.close(true);
+                    }
+                }),
+                menu: Box::new(move |at, path| {
+                    if let Some(this) = menu.upgrade() {
+                        this.show_file_menu(at, path);
+                    }
+                }),
+                closing: Box::new(move || {
+                    if let Some(this) = closing.upgrade() {
+                        this.close_app_menu();
+                    }
+                }),
+            });
+        }
+        {
             let this = this.clone();
             peek_left.connect_clicked(move |_| this.switch_workspace_by(-1));
         }
@@ -263,6 +291,7 @@ impl Overview {
             let this = this.clone();
             search.connect_search_changed(move |s| {
                 let text = s.text();
+                this.files.ask(&text);
                 if text.is_empty() {
                     if this.page.get() == Page::Search {
                         this.set_page(Page::Windows);
@@ -278,6 +307,9 @@ impl Overview {
             search.connect_activate(move |_| {
                 if let Some(app) = apps::search(&this.search.text()).into_iter().next() {
                     this.launch(&app);
+                } else if let Some(f) = this.files.first() {
+                    found::open(&f);
+                    this.close(true);
                 }
             });
         }
@@ -509,6 +541,8 @@ impl Overview {
                 wayfire::toggle_scale();
             }
         }
+        // the answers to come are for nobody
+        self.files.ask("");
         for f in self.on_open.borrow().iter() {
             f(false);
         }
@@ -1056,14 +1090,34 @@ impl Overview {
         while let Some(c) = self.results.first_child() {
             self.results.remove(&c);
         }
-        let found: Vec<gio::AppInfo> = apps::search(query).into_iter().take(24).collect();
+        let found: Vec<gio::AppInfo> = apps::search(query).into_iter().take(if found::available() { 8 } else { 24 }).collect();
         self.results.set_max_children_per_line(columns(found.len()));
         for app in &found {
             self.results.append(&self.app_tile(app));
         }
+        self.results.set_visible(!found.is_empty());
         if self.page.get() != Page::Search {
             self.set_page(Page::Search);
         }
+    }
+
+    fn show_file_menu(self: &Rc<Self>, widget: &gtk::Widget, path: &std::path::Path) {
+        let (actions, menu) = (gio::SimpleActionGroup::new(), gio::Menu::new());
+        let action = gio::SimpleAction::new("folder", None);
+        let (this, file) = (Rc::downgrade(self), gio::File::for_path(path));
+        action.connect_activate(move |_, _| {
+            gtk::FileLauncher::new(Some(&file)).open_containing_folder(None::<&gtk::Window>, gio::Cancellable::NONE, |r| {
+                if let Err(e) = r {
+                    eprintln!("splash-shell: cannot show the folder: {e}");
+                }
+            });
+            if let Some(this) = this.upgrade() {
+                this.close(true);
+            }
+        });
+        actions.add_action(&action);
+        menu.append(Some("Show in Folder"), Some("app.folder"));
+        self.show_menu(widget, &menu, &actions);
     }
 
     /// What opens a window of the Store closes the overview; the rest is seen

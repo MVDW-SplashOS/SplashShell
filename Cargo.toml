@@ -17,6 +17,7 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 rustix = { version = "1", features = ["fs", "event", "pipe"] }
+splash-search-client = { git = "https://github.com/MVDW-SplashOS/SplashSearch" }
 
 [features]
 # e2e coverage builds only (tests/e2e/coverage.sh): fixed profile path,

@@ -53,7 +53,9 @@ like GNOME. The same binary is also the login screen
   for the screen's shape, page dots).
   `Ctrl+Alt+T` opens the Terminal. `Super+A` / the grid
   button: all apps (refreshed when apps are installed or removed). Typing
-  searches the apps; Enter launches the first.
+  searches the apps, and with SplashSearch the files, by name and by what is
+  in them (`src/found.rs`): pictures and videos that show it, a video opens at
+  that moment. Enter opens the first.
 - **Live app icons** - the clock's icon shows the time (hands and all), the
   calendar's today's date, in the dash and the app grid. Any app can have
   one, animated if it likes, by shipping a script:

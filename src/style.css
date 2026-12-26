@@ -229,3 +229,16 @@ button.screen-recording:hover { background-color: #e01b24; }
 .text-handle.first { border-top-right-radius: 2px; }
 .text-handle.last { border-top-left-radius: 2px; }
 .text-handle-window:hover .text-handle { filter: brightness(1.12); }
+
+/* ---- files in the search ------------------------------------------------- */
+
+.found { color: white; margin-bottom: 24px; }
+.found-title { opacity: 0.8; margin-left: 10px; }
+.found-tile, .found-row { color: white; background: none; box-shadow: none; font-weight: normal; }
+.found-tile { padding: 8px; border-radius: 18px; }
+.found-row { padding: 8px 12px; border-radius: 14px; }
+.found-tile:hover, .found-tile:focus-visible, .found-row:hover, .found-row:focus-visible { background-color: alpha(white, 0.12); }
+.found-tile:active, .found-row:active { background-color: alpha(white, 0.2); }
+.found-picture { border-radius: 12px; background-color: alpha(white, 0.08); }
+.found-moment { margin: 6px; padding: 2px 7px; border-radius: 999px; background-color: alpha(black, 0.6); }
+.found-place { opacity: 0.7; }

@@ -923,6 +923,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "splash-search-client"
+version = "0.1.0"
+source = "git+https://github.com/MVDW-SplashOS/SplashSearch#2a3e135a8f63e2596cce391559cd07ce88bfaebe"
+dependencies = [
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "splash-shell"
 version = "0.1.0"
 dependencies = [
@@ -934,6 +943,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "splash-search-client",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",

@@ -31,6 +31,7 @@ mod desk;
 mod desktopicons;
 mod effects;
 mod folders;
+mod found;
 mod framed;
 mod greeter;
 mod handles;
