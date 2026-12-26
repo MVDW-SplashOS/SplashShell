@@ -174,9 +174,11 @@ fn run(overlay: &gtk::Overlay, area: &gtk::DrawingArea, painter: Painter, surfac
     type Running = (Rc<Script>, Option<Rc<Renderer>>);
     let script: Rc<RefCell<Option<Running>>> = Rc::default();
     let began: Rc<Cell<Option<Instant>>> = Rc::default();
+    // frames a second; the script may want another rate with other data
+    let rate = Rc::new(Cell::new(1));
 
     {
-        let (painter, script, began, set_live, actions) = (painter.clone(), script.clone(), began.clone(), set_live.clone(), actions.clone());
+        let (painter, script, began, rate, set_live, actions) = (painter.clone(), script.clone(), began.clone(), rate.clone(), set_live.clone(), actions.clone());
         area.set_draw_func(move |area, cr, w, h| {
             let Ok(now) = glib::DateTime::now_local() else { return };
             match &*painter {
@@ -194,7 +196,13 @@ fn run(overlay: &gtk::Overlay, area: &gtk::DrawingArea, painter: Painter, surfac
                         pictures: Some(source.pictures.clone()),
                         renderer,
                     };
-                    let drawn = script.draw(cr, frame);
+                    let mut drawn = script.draw(cr, frame);
+                    if began.get().is_some() {
+                        match script.rate(&surface, source.data()) {
+                            Ok(fps) => rate.set(fps),
+                            Err(e) => drawn = drawn.and(Err(e)),
+                        }
+                    }
                     if let Err(e) = &drawn {
                         source.give_up(e);
                         // not while drawing
@@ -221,7 +229,7 @@ fn run(overlay: &gtk::Overlay, area: &gtk::DrawingArea, painter: Painter, surfac
             running.take();
             let animate = overlay.settings().is_gtk_enable_animations();
             began.set(animate.then(Instant::now));
-            let mut fps = 1;
+            rate.set(1);
             match &*painter {
                 Painter::Builtin(_, face) => set_live(true, Some(gio::ThemedIcon::new(face).upcast())),
                 Painter::Script(source) => {
@@ -234,7 +242,7 @@ fn run(overlay: &gtk::Overlay, area: &gtk::DrawingArea, painter: Painter, surfac
                     set_live(now.is_some(), face.flatten().map(|f| gio::FileIcon::new(&gio::File::for_path(f)).upcast()));
                     let Some(now) = now else { return };
                     if animate {
-                        fps = now.fps;
+                        rate.set(now.rate(&surface, source.data()).unwrap_or(1));
                     }
                     let renderer = now.renderer.as_ref().map(|name| Renderer::new(name, redraw.clone()));
                     running.replace(Some((now, renderer)));
@@ -246,7 +254,7 @@ fn run(overlay: &gtk::Overlay, area: &gtk::DrawingArea, painter: Painter, surfac
             let tick = move || {
                 if let (Some(area), Ok(now)) = (weak.upgrade(), glib::DateTime::now_local()) {
                     if paused.get() {
-                        return glib::ControlFlow::Continue;
+                        return;
                     }
                     let same = match &*painter {
                         Painter::Builtin(kind, _) => shown.replace(kind.state(&now)) == kind.state(&now),
@@ -256,13 +264,8 @@ fn run(overlay: &gtk::Overlay, area: &gtk::DrawingArea, painter: Painter, surfac
                         area.queue_draw();
                     }
                 }
-                glib::ControlFlow::Continue
             };
-            let id = match fps {
-                1 => glib::timeout_add_seconds_local(1, tick),
-                _ => glib::timeout_add_local(Duration::from_millis(1000 / fps as u64), tick),
-            };
-            t.replace(Some(id));
+            keep_ticking(t.clone(), rate.clone(), Rc::new(tick));
         }
     };
     let begin = Rc::new(begin);
@@ -290,6 +293,26 @@ fn run(overlay: &gtk::Overlay, area: &gtk::DrawingArea, painter: Painter, surfac
         script.take();
     });
     actions
+}
+
+/// Call `tick` `rate` times a second, also when that changes, until the
+/// source in `timer` is removed.
+fn keep_ticking(timer: Rc<RefCell<Option<glib::SourceId>>>, rate: Rc<Cell<u32>>, tick: Rc<dyn Fn()>) {
+    let fps = rate.get();
+    let slot = timer.clone();
+    let step = move || {
+        tick();
+        if rate.get() == fps {
+            return glib::ControlFlow::Continue;
+        }
+        keep_ticking(slot.clone(), rate.clone(), tick.clone());
+        glib::ControlFlow::Break
+    };
+    let id = match fps {
+        1 => glib::timeout_add_seconds_local(1, step),
+        _ => glib::timeout_add_local(Duration::from_millis(1000 / fps as u64), step),
+    };
+    timer.replace(Some(id));
 }
 
 /// The angles of the hour, minute and second hands, clockwise from twelve.

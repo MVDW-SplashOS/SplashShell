@@ -70,6 +70,8 @@ pub struct Script {
     pub needs: Vec<String>,
     /// Who draws its frames, from `const RENDERER`.
     pub renderer: Option<String>,
+    /// Is there an `fps(ctx)`, for a rate that is not always the same?
+    has_rate: bool,
     /// Is there an `icon`?
     draws_icon: bool,
     /// From `const WIDGET_SIZES`; none without a `widget`.
@@ -190,6 +192,7 @@ impl Script {
         let needs = list("NEEDS")?.unwrap_or_default();
         let has = |name: &str| ast.iter_functions().any(|f| f.name == name && f.params.len() == 2);
         let (draws_icon, draws_widget) = (has("icon"), has("widget"));
+        let has_rate = ast.iter_functions().any(|f| f.name == "fps" && f.params.len() == 1);
         let widget_sizes = match (draws_widget, list("WIDGET_SIZES")?) {
             (true, sizes) => sizes.unwrap_or_else(|| vec!["small".into()]),
             (false, Some(_)) => return Err("WIDGET_SIZES, but no function widget(c, ctx)".into()),
@@ -198,11 +201,22 @@ impl Script {
         if !draws_icon && !draws_widget {
             return Err("no function icon(c, ctx) or widget(c, ctx)".into());
         }
-        Ok(Script { ast, fps, face, needs, renderer, draws_icon, widget_sizes })
+        Ok(Script { ast, fps, face, needs, renderer, has_rate, draws_icon, widget_sizes })
     }
 
     pub fn draws(&self, surface: &Surface) -> bool {
         if surface.size.is_empty() { self.draws_icon } else { self.widget_sizes.iter().any(|s| s == surface.size) }
+    }
+
+    /// Frames a second with this data: what `fps(ctx)` says, else `const FPS`.
+    pub fn rate(&self, surface: &Surface, data: Dynamic) -> Result<u32, String> {
+        if !self.has_rate {
+            return Ok(self.fps);
+        }
+        let mut ctx = place(surface);
+        ctx.insert("data".into(), data);
+        let fps = ENGINE.with(|e| e.call_fn::<Dynamic>(&mut Scope::new(), &self.ast, "fps", (ctx,))).map_err(|e| e.to_string())?;
+        fps.as_int().map(|n| n.clamp(1, MAX_FPS) as u32).map_err(|kind| format!("fps(ctx) gives {kind}, not a whole number"))
     }
 
     /// Paint a frame. Gives what can be pressed in it.
@@ -211,19 +225,8 @@ impl Script {
         cr.scale(f.scale, f.scale);
         let Ok(back) = cr.matrix().try_invert() else { return Ok(Vec::new()) };
         let system: Map = f.known.into_iter().map(|(k, v)| (k.into(), dynamic(v))).collect();
-        let ctx: Map = [
-            ("surface", f.surface.name.into()),
-            ("size", f.surface.size.into()),
-            ("width", (f.surface.width as i64).into()),
-            ("height", (f.surface.height as i64).into()),
-            ("t", f.t.into()),
-            ("now", Dynamic::from(Now(f.now.clone()))),
-            ("data", f.data),
-            ("system", system.into()),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.into(), v))
-        .collect();
+        let mut ctx = place(&f.surface);
+        ctx.extend([("t", f.t.into()), ("now", Dynamic::from(Now(f.now.clone()))), ("data", f.data), ("system", system.into())].map(|(k, v): (&str, Dynamic)| (k.into(), v)));
         let view = View {
             surface: f.surface,
             pixels: f.scale * f.pixels,
@@ -246,6 +249,12 @@ impl Script {
         cr.new_path();
         result.map(|_| canvas.view.actions.take()).map_err(|e| e.to_string())
     }
+}
+
+/// What `ctx` always has: where it draws.
+fn place(s: &Surface) -> Map {
+    let fields: [(&str, Dynamic); 4] = [("surface", s.name.into()), ("size", s.size.into()), ("width", (s.width as i64).into()), ("height", (s.height as i64).into())];
+    fields.into_iter().map(|(k, v)| (k.into(), v)).collect()
 }
 
 /// What a script draws on.
@@ -692,6 +701,10 @@ pub fn render(args: &[String]) -> Result<(), String> {
         let known = loaded.needs.iter().filter_map(|n| Some((n.clone(), known.as_ref()?.get(n)?.clone()))).collect();
         // the pictures that come with the script
         let pictures = Some(Rc::new(Pictures::new(vec![folder.to_path_buf()])));
+        let rate = loaded.rate(&surface, data.clone()).map_err(wrong)?;
+        if loaded.has_rate {
+            eprintln!("fps {rate}");
+        }
         let actions = loaded.draw(&cr, Frame { surface, scale, pixels: 1.0, t, now: &now, data, known, pictures, renderer: None }).map_err(wrong)?;
         for Action { name, target, area: [left, top, right, bottom] } in actions {
             eprintln!("action {name} {}at {left:.0},{top:.0} to {right:.0},{bottom:.0}", target.map(|t| format!("\"{t}\" ")).unwrap_or_default());
@@ -900,6 +913,15 @@ mod tests {
         assert_eq!(fps("const FPS = 500;"), Ok(30));
         assert_eq!(fps("const FPS = 0;"), Ok(1));
         assert!(fps("const FPS = 1.5;").is_err());
+        let rate = |s: &str, on: bool| {
+            let script = Script::parse(&format!("const API = 1; const FPS = 7; {s} fn icon(c, ctx) {{}}")).unwrap();
+            script.rate(&ICON, dynamic(serde_json::json!({ "on": on })))
+        };
+        assert_eq!(rate("", true), Ok(7));
+        let smooth = "fn fps(ctx) { if ctx.data.on && ctx.surface == \"icon\" { 90 } else { 0 } }";
+        assert_eq!((rate(smooth, true), rate(smooth, false)), (Ok(30), Ok(1)));
+        assert!(rate("fn fps(ctx) { \"fast\" }", true).is_err());
+        assert!(rate("fn fps(ctx) { loop {} }", true).is_err());
         assert!(Script::parse("fn icon(c, ctx) {}").is_err(), "for which API?");
         assert!(Script::parse("const API = 2; fn icon(c, ctx) {}").is_err(), "made for a newer shell");
         let face = |s: &str| Script::parse(&format!("const API = 1; {s} fn icon(c, ctx) {{}}")).map(|s| s.face);
