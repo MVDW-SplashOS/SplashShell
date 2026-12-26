@@ -413,9 +413,15 @@ struct Cover {
 
 impl Cover {
     fn read(data: Vec<u8>) -> Option<Cover> {
-        let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(data));
+        // GTK reads JPEG itself; the gdk-pixbuf of SplashOS cannot
+        let t = gdk::Texture::from_bytes(&glib::Bytes::from_owned(data)).ok()?;
+        let mut d = gdk::TextureDownloader::new(&t);
+        d.set_format(gdk::MemoryFormat::R8g8b8a8);
+        let ((pixels, stride), w, h) = (d.download_bytes(), t.width(), t.height());
         // square, as the covers are; wide ones (video) keep their shape
-        let p = gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, COVER * 3, COVER * 3, true, gio::Cancellable::NONE).ok()?;
+        let side = |n: i32| (n * COVER * 3 / w.max(h)).max(1);
+        let p = gdk_pixbuf::Pixbuf::from_bytes(&pixels, gdk_pixbuf::Colorspace::Rgb, true, 8, w, h, stride as i32);
+        let p = p.scale_simple(side(w), side(h), gdk_pixbuf::InterpType::Bilinear)?;
         let pixels = p.read_pixel_bytes().to_vec();
         let color = color(&pixels, p.width() as usize, p.rowstride() as usize, if p.has_alpha() { 4 } else { 3 });
         Some(Cover { size: (p.width(), p.height(), p.rowstride()), alpha: p.has_alpha(), pixels, color })
@@ -468,6 +474,15 @@ mod tests {
         assert_eq!((t.id.is_none(), t.artist.as_str(), t.length), (true, "One", 5));
         assert_eq!(m(&[("mpris:length", (-3i64).to_variant())]).length, 0);
         assert_eq!((minutes(61_000_000), minutes(3_725_000_000)), ("1:01".into(), "1:02:05".into()));
+    }
+
+    #[test]
+    fn covers() {
+        // a red JPEG of 320x180, as the still of a video
+        let c = Cover::read(include_bytes!("../tests/cover.jpg").to_vec()).unwrap();
+        assert_eq!((c.size.0, c.size.1), (168, 94));
+        assert!(c.color.0 > 60 && c.color.1 < 20 && c.color.2 < 20, "{:?}", c.color);
+        assert!(Cover::read(b"not a picture".to_vec()).is_none());
     }
 
     #[test]
