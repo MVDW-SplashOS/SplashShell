@@ -69,18 +69,15 @@ jobs:
 
       - name: Vendor the crate dependencies
         run: |
-          cargo vendor vendor > /dev/null
+          # cargo vendor prints the settings for every source, also the git
+          # ones (splash-search-client): never write them by hand.
           mkdir -p .cargo
-          cat > .cargo/config.toml << 'EOF'
-          [source.crates-io]
-          replace-with = "vendored-sources"
-
-          [source.vendored-sources]
-          directory = "vendor"
-          EOF
+          cargo vendor --locked vendor > .cargo/config.toml
 
       - name: Verification build (offline, vendored)
-        run: cargo build --release --offline
+        # an empty CARGO_HOME, as in SplashBuilder: with the one of the step
+        # above a git crate missing from the settings goes unnoticed
+        run: CARGO_HOME="$(mktemp -d)" cargo build --release --offline
 
       - name: Assemble the source package tarball
         id: package
