@@ -33,6 +33,9 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const WINDOW: u32 = 1;
 /// AT-SPI's role "password text".
 const PASSWORD: u32 = 40;
+const NUMBER: u32 = 52;
+/// a field of GTK 4, but also a text of many lines
+const TEXT_BOX: u32 = 61;
 /// "Document web" and "entry".
 const PAGE: u32 = 95;
 const ENTRY: u32 = 79;

@@ -1,5 +1,5 @@
-//! A right click on a field to sign in with, in any app: Passwords offers its
-//! logins next to it. The splash-windows plugin tells where was clicked, the
+//! A right click on a field to sign in with, in any app: Passwords opens a
+//! small menu there (also to copy and paste, when the app has none itself). The splash-windows plugin tells where was clicked, the
 //! accessibility bus what is there. Only where that is goes to Passwords, and
 //! the site; which logins there are stays with it.
 
@@ -12,6 +12,10 @@ const NEARBY: usize = 250;
 const LEVELS: usize = 10;
 /// How long an app may take to describe its window for the first time.
 const WAKING: Duration = Duration::from_secs(3);
+/// Less high than this is one line, whatever the scale.
+const ONE_LINE: i32 = 150;
+/// How long after the click a menu of the app itself is waited for.
+const MENU: Duration = Duration::from_millis(220);
 
 /// What is asked for at a field, as Passwords calls it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,6 +25,8 @@ enum Asks {
     Both,
     /// a name alone: the password comes on the next page
     User,
+    /// a one-time code
+    Code,
 }
 
 #[derive(Debug)]
@@ -51,27 +57,57 @@ pub fn follow() {
 }
 
 fn heard(event: Value) {
+    thread_local!(static BESIDE: Cell<bool> = const { Cell::new(false) });
+    if event["event"] == "splash-windows-chosen" {
+        // the app's menu took the click on ours
+        if BESIDE.take() {
+            tell("Choose", None);
+        }
+        return;
+    }
     let now = turn(true);
+    BESIDE.set(false);
     if event["event"] != "splash-windows-right" {
         return tell("Withdraw", None);
     }
     let (Some(id), Some(x), Some(y)) = (event["id"].as_u64(), event["x"].as_i64(), event["y"].as_i64()) else { return };
     let Some(h) = NOW.with(|n| n.borrow().clone()) else { return };
+    let clicked = Instant::now();
     glib::spawn_future_local(async move {
         // the click gives the window the focus, and the app its field
         glib::timeout_future(Duration::from_millis(60)).await;
-        let Some(f) = front().filter(|f| f.id == id) else { return };
-        let output = f.output.clone();
-        if let Some(field) = h.field(f, (x as i32, y as i32)).await.filter(|_| turn(false) == now) {
+        // (a menu of the app may have the focus by now: so not the window in front)
+        let Some(info) = wayfire::call("window-rules/view-info", json!({ "id": id })) else { return };
+        let Some(f) = read(&info["info"]) else { return };
+        let title = info["info"]["title"].as_str().unwrap_or("").to_string();
+        let (output, pid) = (f.output.clone(), f.pid);
+        if let Some(field) = h.field(f, &title, (x as i32, y as i32)).await.filter(|_| turn(false) == now) {
             let asks = match field.asks {
                 Asks::Password => "password",
                 Asks::Both => "both",
                 Asks::User => "user",
+                Asks::Code => "code",
             };
+            let mut menu = own_menu(pid);
+            while !menu && clicked.elapsed() < MENU {
+                glib::timeout_future(Duration::from_millis(30)).await;
+                menu = own_menu(pid);
+            }
+            if turn(false) != now {
+                return;
+            }
+            BESIDE.set(menu);
             let p = field.place;
-            tell("Offer", Some((output, p.x, p.y, p.w, p.h, field.page, asks).to_variant()));
+            tell("Offer", Some((id, output, (p.x, p.y, p.w, p.h), (x as i32, y as i32), menu, field.page, asks).to_variant()));
         }
     });
+}
+
+/// Does this app have a menu of its own open? Wayfire does not tell of which
+/// window; one line high is a tooltip.
+fn own_menu(pid: i64) -> bool {
+    let views = wayfire::call("window-rules/list-views", json!({}));
+    views.as_ref().and_then(Value::as_array).is_some_and(|all| all.iter().any(|v| v["mapped"] == true && v["role"] == "unmanaged" && v["pid"].as_i64() == Some(pid) && v["geometry"]["height"].as_f64().is_some_and(|h| h > 60.0)))
 }
 
 fn tell(method: &'static str, args: Option<glib::Variant>) {
@@ -116,7 +152,29 @@ fn names_user(attributes: &HashMap<String, String>) -> bool {
     })
 }
 
+/// Is it for a one-time code? Many only say so in the words that people read:
+/// Discord's field has no name, and "6-digit authentication code" in it.
+fn names_code(attributes: &HashMap<String, String>, label: &str) -> bool {
+    let get = |k: &str| attributes.get(k).map(|v| v.to_lowercase()).unwrap_or_default();
+    let text = [get("html-input-name"), get("id"), get("placeholder"), get("placeholder-text"), label.to_lowercase()].join(" ");
+    let has = |all: &[&str]| all.iter().any(|w| text.contains(w));
+    if has(&["one-time", "onetime", "one time", "totp", "2fa", "mfa"]) || text.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with("otp")) {
+        return true;
+    }
+    let short = get("maxlength").parse().is_ok_and(|n: u32| (4..=10).contains(&n));
+    let secret = has(&["auth", "verif", "secur", "factor", "digit", "cijfer", "ziffer", "chiffre", "login", "log-in", "sign"]);
+    has(&["code", "kode", "codice", "código", "codigo"]) && (short || secret) && !has(&["post", "zip", "promo", "coupon", "country", "land", "area", "gift", "cadeau", "discount", "korting", "voucher", "refer", "invit"])
+}
+
 impl Handles {
+    async fn attributes(&self, t: &Text) -> HashMap<String, String> {
+        self.ask(t, ACCESSIBLE, "GetAttributes", None).await.and_then(|v| v.child_value(0).get()).unwrap_or_default()
+    }
+
+    async fn name(&self, t: &Text) -> String {
+        self.ask(t, PROPERTIES, "Get", Some((ACCESSIBLE, "Name").to_variant())).await.and_then(|v| v.child_value(0).as_variant()?.get()).unwrap_or_default()
+    }
+
     async fn children(&self, t: &Text) -> Vec<Text> {
         let Some(all) = self.ask(t, ACCESSIBLE, "GetChildren", None).await else { return Vec::new() };
         all.child_value(0).iter().filter_map(|c| Text::read(&c)).collect()
@@ -126,10 +184,9 @@ impl Handles {
         Text::read(&self.ask(t, PROPERTIES, "Get", Some((ACCESSIBLE, "Parent").to_variant())).await?.child_value(0).as_variant()?)
     }
 
-    /// The window in front, on the accessibility bus.
-    async fn frame(&self, f: &Front) -> Option<Text> {
+    /// The window that was clicked, on the accessibility bus.
+    async fn frame(&self, f: &Front, title: &str) -> Option<Text> {
         let root = Text { app: "org.a11y.atspi.Registry".into(), path: "/org/a11y/atspi/accessible/root".into() };
-        let title = wayfire::call("window-rules/get-focused-view", json!({})).map(|v| v["info"]["title"].as_str().unwrap_or("").to_string()).unwrap_or_default();
         let mut found = Vec::new();
         for app in self.children(&root).await {
             if !self.is_front(&app, f).await {
@@ -140,7 +197,7 @@ impl Handles {
                     continue;
                 }
                 let Some(p) = self.extents(&w).await else { continue };
-                let name = self.ask(&w, PROPERTIES, "Get", Some((ACCESSIBLE, "Name").to_variant())).await.and_then(|v| v.child_value(0).as_variant()?.get::<String>()).unwrap_or_default();
+                let name = self.name(&w).await;
                 let fits = counted(f, (p.w, p.h)) != (1.0, (f.x, f.y)) || (p.w - f.size.0).abs() <= 2;
                 // (in a Flatpak only the title and the size tell which app it is)
                 found.push(((name == title) as u8 * 2 + fits as u8, w));
@@ -163,8 +220,8 @@ impl Handles {
         (now != *window).then_some(now)
     }
 
-    async fn field(&self, f: Front, at: (i32, i32)) -> Option<Field> {
-        let window = self.frame(&f).await?;
+    async fn field(&self, f: Front, title: &str, at: (i32, i32)) -> Option<Field> {
+        let window = self.frame(&f, title).await?;
         let size = self.extents(&window).await?;
         let (k, corner) = counted(&f, (size.w, size.h));
         let inside = |v: i32, c: i32| ((v - c) as f64 * k).round() as i32;
@@ -189,7 +246,16 @@ impl Handles {
                     if (p.x..=p.x + p.w).contains(&point.0) && (p.y..=p.y + p.h).contains(&point.1) {
                         let out = |v: i32| (v as f64 / k).round() as i32;
                         let place = Place { x: corner.0 + out(p.x), y: corner.1 + out(p.y), w: out(p.w), h: out(p.h) };
-                        let asks = if role == PASSWORD { Asks::Password } else { self.beside(&t).await? };
+                        let attributes = self.attributes(&t).await;
+                        let asks = if names_code(&attributes, &self.name(&t).await) {
+                            Asks::Code
+                        } else if role == PASSWORD {
+                            Asks::Password
+                        } else if role == ENTRY || (role == TEXT_BOX && p.h < ONE_LINE) {
+                            self.beside(&t, &attributes).await?
+                        } else {
+                            return None;
+                        };
                         return Some(Field { asks, place, page: self.address(&t).await });
                     }
                 }
@@ -224,7 +290,7 @@ impl Handles {
     async fn entry(&self, mut t: Text) -> Option<(Text, u32)> {
         for _ in 0..4 {
             let role = self.role(&t).await?;
-            if role == PASSWORD || role == ENTRY {
+            if [PASSWORD, ENTRY, NUMBER, TEXT_BOX].contains(&role) {
                 return Some((t, role));
             }
             t = self.parent(&t).await?;
@@ -233,7 +299,7 @@ impl Handles {
     }
 
     /// What a field with a name is for: is there a password near it?
-    async fn beside(&self, t: &Text) -> Option<Asks> {
+    async fn beside(&self, t: &Text, attributes: &HashMap<String, String>) -> Option<Asks> {
         let (mut from, mut at, mut seen) = (t.clone(), t.clone(), 0);
         for _ in 0..LEVELS {
             if WINDOWS.contains(&self.role(&at).await?) {
@@ -257,8 +323,7 @@ impl Handles {
             }
             from = at.clone();
         }
-        let attributes = self.ask(t, ACCESSIBLE, "GetAttributes", None).await?.child_value(0).get::<HashMap<String, String>>()?;
-        names_user(&attributes).then_some(Asks::User)
+        names_user(attributes).then_some(Asks::User)
     }
 
     /// Of the page that it is on: with a frame of another site in it, that one.
@@ -304,5 +369,17 @@ mod tests {
         let with = |k: &str, v: &str| names_user(&HashMap::from([(k.to_string(), v.to_string())]));
         assert!(with("html-input-name", "email") && with("id", "Login_Field") && with("text-input-type", "email"));
         assert!(!with("html-input-name", "q") && !with("text-input-type", "text"));
+    }
+
+    #[test]
+    fn fields_for_a_code() {
+        let is = |all: &[(&str, &str)], label: &str| names_code(&all.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), label);
+        // Discord's, in English and Dutch
+        assert!(is(&[("id", "_r_f_"), ("maxlength", "6"), ("placeholder", "6-digit authentication code")], "Enter Discord Auth Code"));
+        assert!(is(&[("id", "_r_f_"), ("placeholder", "6-cijferige authenticatiecode")], ""));
+        assert!(is(&[("html-input-name", "otp")], "") && is(&[("id", "app_totp")], "") && is(&[], "Verification code"));
+        assert!(!is(&[("maxlength", "6")], "Postcode") && !is(&[("maxlength", "8")], "Promo code") && !is(&[], "Source code"));
+        assert!(!is(&[("html-input-name", "email"), ("id", "uid_14")], "Email or Phone Number") && !is(&[("html-input-name", "password")], "Password"));
+        assert!(!is(&[("id", "hotpink")], ""));
     }
 }

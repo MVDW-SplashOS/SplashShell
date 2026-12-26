@@ -24,6 +24,7 @@
  *                                   "splash-windows-elsewhere". For the logins
  *                                   that Passwords offers at a field; a click
  *                                   on those is not elsewhere.
+ *                                   (that is "splash-windows-chosen")
  */
 #include <wayfire/core.hpp>
 #include <wayfire/output.hpp>
@@ -135,6 +136,15 @@ class splash_windows_t : public wf::plugin_interface_t
         if (!view || (view->get_app_id() != "splash-passwords"))
         {
             elsewhere();
+            return;
+        }
+
+        // with a menu of the app open too, this press only closes that one
+        wf::json_t event;
+        event["event"] = "splash-windows-chosen";
+        for (auto client : right_watchers)
+        {
+            client->send_json(event);
         }
     }
 
