@@ -13,6 +13,11 @@ on:
     branches:
       - main
 
+# of the pushes that wait only the newest is tested
+concurrency:
+  group: handles
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -40,26 +45,54 @@ jobs:
           gtk="$(ls /tmp/buildscripts/gtk4 | sort -V | tail -n 1)"
           recipe="$(sha256sum "/tmp/buildscripts/gtk4/$gtk/build/gtk4-gnome.sh" | cut -c1-16)"
           echo "gtk=$gtk" >> "$GITHUB_OUTPUT"
-          echo "key=libs-$gtk-$recipe-$(git -C /tmp/adwaita rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "gtk-key=gtk-$gtk-$recipe" >> "$GITHUB_OUTPUT"
+          echo "adwaita-key=adwaita-$gtk-$recipe-$(git -C /tmp/adwaita rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "rust=$(rustc -vV | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      - name: Keep the built libraries for the next time
-        id: cache
+      # apart: GTK takes minutes, and SplashAdwaita changes far more often
+      - name: Keep the built GTK for the next time
+        id: gtk
         uses: actions/cache@v4
         with:
-          path: /tmp/libs
-          key: ${{ steps.libs.outputs.key }}
+          path: /tmp/libs-gtk
+          key: ${{ steps.libs.outputs.gtk-key }}
 
-      - name: Build GTK and libadwaita the way SplashOS does
-        if: steps.cache.outputs.cache-hit != 'true'
+      - name: Keep the built libadwaita for the next time
+        id: adwaita
+        uses: actions/cache@v4
+        with:
+          path: /tmp/libs-adwaita
+          key: ${{ steps.libs.outputs.adwaita-key }}
+
+      # Only for this very Cargo.lock, as in package.yml
+      - name: Keep the built crates for the next time
+        uses: actions/cache@v4
+        with:
+          path: target
+          key: handles-${{ steps.libs.outputs.rust }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build GTK the way SplashOS does
+        if: steps.gtk.outputs.cache-hit != 'true'
         env:
           GTK: ${{ steps.libs.outputs.gtk }}
-          DESTDIR: /tmp/libs
+          DESTDIR: /tmp/libs-gtk
         run: |
           mkdir /tmp/gtk
           cd /tmp/gtk
           curl -fsSL "https://download.gnome.org/sources/gtk/${GTK%.*}/gtk-$GTK.tar.xz" | tar xJ --strip-components=1
           sh -e "/tmp/buildscripts/gtk4/$GTK/build/gtk4-gnome.sh"
-          cp -a /tmp/libs/. /
+
+      - name: Install it
+        run: |
+          cp -a /tmp/libs-gtk/. /
+          glib-compile-schemas /usr/share/glib-2.0/schemas
+          ldconfig
+
+      - name: Build libadwaita the way SplashOS does
+        if: steps.adwaita.outputs.cache-hit != 'true'
+        env:
+          DESTDIR: /tmp/libs-adwaita
+        run: |
           cd /tmp/adwaita
           # points into a sassc that is only there when meson fetched it
           rm -f subprojects/libsass.wrap
@@ -67,9 +100,9 @@ jobs:
               -Dintrospection=disabled -Dvapi=false
           ninja -C build install
 
-      - name: Install them
+      - name: Install it too
         run: |
-          cp -a /tmp/libs/. /
+          cp -a /tmp/libs-adwaita/. /
           glib-compile-schemas /usr/share/glib-2.0/schemas
           ldconfig
 

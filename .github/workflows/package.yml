@@ -20,6 +20,12 @@ on:
     tags:
       - "v*.*.*"
 
+# one at a time, the newest push last: two at once could leave the older
+# sources in the release
+concurrency:
+  group: package
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -47,6 +53,7 @@ jobs:
 
       - name: Install the GTK4/libadwaita dev libraries (verification build)
         run: |
+          sudo rm -f /var/lib/man-db/auto-update # (slow, and nobody reads them here)
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev \
               meson ninja-build libwayland-dev wayland-protocols
@@ -65,7 +72,16 @@ jobs:
           sudo ldconfig
 
       - name: Set up the rust toolchain
+        id: rust
         uses: dtolnay/rust-toolchain@stable
+
+      # Only for this very Cargo.lock: cargo does not see that a vendored git
+      # crate has another revision, so a near match would check old code.
+      - name: Keep the built crates for the next time
+        uses: actions/cache@v4
+        with:
+          path: target
+          key: target-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Vendor the crate dependencies
         run: |
@@ -73,6 +89,8 @@ jobs:
           # ones (splash-search-client): never write them by hand.
           mkdir -p .cargo
           cargo vendor --locked vendor > .cargo/config.toml
+          # the same files as the last time: a new date, of a folder too, would build crates again
+          find vendor -exec touch -h -d 2020-01-01 {} +
 
       - name: Verification build (offline, vendored)
         # an empty CARGO_HOME, as in SplashBuilder: with the one of the step
@@ -92,7 +110,7 @@ jobs:
           cp -r src data plugin .cargo vendor "stage/$pkg/"
           cp "buildscripts/splash_shell/$ver/manifest.yml" "stage/$pkg/"
           cp "buildscripts/splash_shell/$ver/build/"*.sh "stage/$pkg/build/"
-          tar --owner=0 --group=0 --numeric-owner \
+          XZ_OPT=-T0 tar --owner=0 --group=0 --numeric-owner \
               -cJf "$pkg.tar.xz" -C stage "$pkg"
           echo "tarball=$pkg.tar.xz" >> "$GITHUB_OUTPUT"
 
