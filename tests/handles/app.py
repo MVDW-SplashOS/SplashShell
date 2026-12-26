@@ -29,7 +29,10 @@ if FOUR:
     scroller.set_child(area)
     for w in (entry, label, scroller):
         box.append(w)
-    window.set_child(box)
+    # in a page of a stack, like most apps: its margin must not count twice
+    stack = Gtk.Stack()
+    stack.add_named(box, "texts")
+    window.set_child(stack)
     window.connect("close-request", lambda *_: loop.quit())
 else:
     # a header bar, so that it draws its own frame and shadow like most apps
