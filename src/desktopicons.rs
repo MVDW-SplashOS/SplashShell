@@ -14,7 +14,8 @@
 //! unmounts them. The background has no keyboard, so neither have these.
 //!
 //! Files dragged here from an app go to the Desktop folder, or to the folder,
-//! drive or trash whose icon they are dropped on.
+//! drive or trash whose icon they are dropped on. Those that are here can be
+//! dragged to an app in the same way.
 
 use crate::newfile::{self, New};
 use crate::{ops, thumbs};
@@ -313,9 +314,9 @@ struct Shown {
     tile: gtk::Box,
 }
 
-/// One of those that are dragged.
+/// One that is being dragged.
 struct Held {
-    tile: gtk::Widget,
+    key: String,
     from: Area,
     outline: gtk::Box,
     slot: Slot,
@@ -323,9 +324,19 @@ struct Held {
 
 struct Drag {
     squares: gtk::DrawingArea,
+    /// where the pointer has the first, from its corner
+    grip: (f64, f64),
     /// the one under the pointer is the first
     held: Vec<Held>,
+    /// those of them that are files
+    files: Vec<PathBuf>,
 }
+
+/// What a drag of these icons has with it, for the desktop only: not all of
+/// them are files.
+#[derive(Clone, Copy, glib::Boxed)]
+#[boxed_type(name = "SplashDesktopIcons")]
+struct Ours;
 
 /// Where files from an app go when they are dropped.
 #[derive(Debug, PartialEq)]
@@ -362,6 +373,8 @@ pub struct DesktopIcons {
     band: RefCell<Option<gtk::GestureDrag>>,
     /// takes files from apps, on `over`
     drop: RefCell<Option<gtk::DropTarget>>,
+    /// icons that are dragged now, here or over a window
+    held: RefCell<Option<Drag>>,
     /// shows where those would go: the grid, and the place in it
     hint: RefCell<Option<(gtk::DrawingArea, gtk::Box)>>,
     menu: RefCell<Option<gtk::PopoverMenu>>,
@@ -409,6 +422,7 @@ impl DesktopIcons {
             chosen: RefCell::default(),
             band: RefCell::default(),
             drop: RefCell::default(),
+            held: RefCell::default(),
             hint: RefCell::default(),
             menu: RefCell::default(),
             monitors: RefCell::default(),
@@ -587,6 +601,9 @@ impl DesktopIcons {
         let mut shown = Vec::new();
         for (icon, key, slot) in wanted {
             let tile = self.tile(&icon);
+            if self.held.borrow().as_ref().is_some_and(|d| d.held.iter().any(|h| h.key == key)) {
+                tile.add_css_class("held");
+            }
             put(&tile, grid.place(slot, ONE));
             over.add_overlay(&tile);
             shown.push(Shown { icon, key, slot, tile });
@@ -762,6 +779,7 @@ impl DesktopIcons {
             }
         }
         let t = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
+        t.set_types(&[gdk::FileList::static_type(), Ours::static_type()]);
         // to have what is dragged before it is dropped
         t.set_preload(true);
         // on Wayland only what was answered last is left of it later
@@ -769,16 +787,27 @@ impl DesktopIcons {
         let (weak, o) = (Rc::downgrade(self), offered.clone());
         t.connect_accept(move |_, d| {
             o.set(d.actions());
-            let there = weak.upgrade().is_some_and(|this| this.opacity.get() == 1.0 && this.on.borrow().iter().any(|k| k == "desktop-icons"));
-            there && d.formats().union_deserialize_types().contains_type(gdk::FileList::static_type())
+            let Some(this) = weak.upgrade() else { return false };
+            let there = this.opacity.get() == 1.0 && this.on.borrow().iter().any(|k| k == "desktop-icons");
+            there && (this.held.borrow().is_some() || d.formats().union_deserialize_types().contains_type(gdk::FileList::static_type()))
         });
         let weak = Rc::downgrade(self);
         let over_it = move |t: &gtk::DropTarget, x: f64, y: f64| {
-            let to = weak.upgrade().and_then(|this| {
+            let Some(this) = weak.upgrade() else { return gdk::DragAction::empty() };
+            if this.held.borrow().is_some() {
+                let onto = this.held_onto(x, y);
+                this.show_held(Some((x, y)).filter(|_| onto.is_none()));
+                this.mark(onto.as_ref().map(|(tile, _)| tile));
+                if onto.is_none() {
+                    // only their place changes
+                    return if offered.get().contains(gdk::DragAction::MOVE) { gdk::DragAction::MOVE } else { gdk::DragAction::COPY };
+                }
+            } else {
                 this.show_hint(Some((x, y)));
-                this.goes_to(x, y)
-            });
-            let files = t.value_as::<gdk::FileList>().map(|l| paths(&l));
+            }
+            let to = this.goes_to(x, y);
+            let ours = this.held.borrow().as_ref().map(|d| d.files.clone());
+            let files = ours.or_else(|| t.value_as::<gdk::FileList>().map(|l| paths(&l)));
             let moves = |to: &Into| match (to, &files) {
                 (Into::Folder(to), Some(files)) => same_disk(files, to),
                 _ => true,
@@ -793,12 +822,23 @@ impl DesktopIcons {
         t.connect_enter(f);
         t.connect_motion(over_it);
         let weak = Rc::downgrade(self);
-        t.connect_leave(move |_| weak.upgrade().into_iter().for_each(|this| this.show_hint(None)));
+        t.connect_leave(move |_| {
+            let Some(this) = weak.upgrade() else { return };
+            this.show_hint(None);
+            this.show_held(None);
+        });
         let weak = Rc::downgrade(self);
         t.connect_drop(move |t, v, x, y| {
-            let (Some(this), Ok(list)) = (weak.upgrade(), v.get::<gdk::FileList>()) else { return false };
+            let Some(this) = weak.upgrade() else { return false };
             this.show_hint(None);
-            let files = paths(&list);
+            if this.held.borrow().is_some() && this.held_onto(x, y).is_none() {
+                this.show_held(Some((x, y)));
+                let held = this.let_go();
+                this.drop_all(&held);
+                return true;
+            }
+            let ours = this.held.borrow().as_ref().map(|d| d.files.clone());
+            let Some(files) = ours.or_else(|| v.get::<gdk::FileList>().ok().map(|l| paths(&l))) else { return false };
             let Some(to) = this.goes_to(x, y).filter(|_| !files.is_empty()) else { return false };
             // with Ctrl only copying is offered
             let may_move = t.current_drop().is_none_or(|d| d.actions().contains(gdk::DragAction::MOVE));
@@ -824,21 +864,36 @@ impl DesktopIcons {
         Some((s.tile.clone(), to))
     }
 
+    /// The same for the icons that are dragged: not onto one of themselves,
+    /// and only when all of them are files.
+    fn held_onto(&self, x: f64, y: f64) -> Option<(gtk::Box, Into)> {
+        let (tile, to) = self.takes_files(x, y)?;
+        let (held, shown) = (self.held.borrow(), self.shown.borrow());
+        let is_held = |s: &Shown| held.as_ref().is_some_and(|d| d.held.iter().any(|h| h.key == s.key));
+        let fits = shown.iter().filter(|s| is_held(s)).all(|s| s.tile != tile && matches!(s.icon.target, Target::File(_)));
+        fits.then_some((tile, to))
+    }
+
     fn goes_to(&self, x: f64, y: f64) -> Option<Into> {
         // not to where they would not be seen
         self.takes_files(x, y).map(|(_, to)| to).or_else(|| self.shows_files().then(|| Into::Folder(desktop_dir())))
     }
 
-    /// Shows where files would go when they are dropped here.
-    fn show_hint(&self, at: Option<(f64, f64)>) {
-        let onto = at.and_then(|(x, y)| self.takes_files(x, y)).map(|(tile, _)| tile);
+    /// This one takes what is dragged.
+    fn mark(&self, onto: Option<&gtk::Box>) {
         for s in self.shown.borrow().iter() {
-            if onto.as_ref() == Some(&s.tile) {
+            if onto == Some(&s.tile) {
                 s.tile.add_css_class("into");
             } else {
                 s.tile.remove_css_class("into");
             }
         }
+    }
+
+    /// Shows where files would go when they are dropped here.
+    fn show_hint(&self, at: Option<(f64, f64)>) {
+        let onto = at.and_then(|(x, y)| self.takes_files(x, y)).map(|(tile, _)| tile);
+        self.mark(onto.as_ref());
         let grid = grid(self.screen.get());
         let free = at.filter(|_| onto.is_none() && self.shows_files()).and_then(|at| self.near(&grid, at, &self.taken(&grid, &[])));
         let mut hint = self.hint.borrow_mut();
@@ -1083,102 +1138,131 @@ impl DesktopIcons {
     }
 
     /// Drag it to another place, with the others that are selected; outlines
-    /// show where they go.
+    /// show where they go. It is a drag as between apps, so that files can go
+    /// to a window too.
     fn follow_drag(self: &Rc<Self>, tile: &gtk::Box) {
         let drag = gtk::GestureDrag::new();
-        let now: Rc<RefCell<Option<Drag>>> = Rc::default();
-        // the tile moves, and what the gesture says is seen from it
-        let pointer = |tile: &gtk::Widget, x: f64, y: f64| {
-            let p = tile.compute_point(&tile.parent()?, &gtk::graphene::Point::new(x as f32, y as f32))?;
-            Some((p.x() as f64, p.y() as f64))
-        };
-        // where the pointer has it, from its corner
-        let grip = Rc::new(Cell::new((0.0, 0.0)));
-        let g = grip.clone();
-        drag.connect_drag_begin(move |gesture, x, y| {
-            let Some(tile) = gesture.widget() else { return };
-            let Some((x, y)) = pointer(&tile, x, y) else { return };
-            g.set((x - tile.margin_start() as f64, y - tile.margin_top() as f64));
-        });
-        let (weak, n) = (Rc::downgrade(self), now.clone());
+        let weak = Rc::downgrade(self);
+        // an app may not have said that it is done with the last one
+        drag.connect_drag_begin(move |_, _, _| drop(weak.upgrade().map(|this| this.let_go())));
+        let weak = Rc::downgrade(self);
         drag.connect_drag_update(move |g, dx, dy| {
-            let (Some(this), Some(tile), Some((x, y))) = (weak.upgrade(), g.widget(), g.start_point()) else { return };
-            if n.borrow().is_none() && dx.hypot(dy) <= DRAG {
+            let (Some(this), Some(tile), Some(at)) = (weak.upgrade(), g.widget(), g.start_point()) else { return };
+            if dx.hypot(dy) <= DRAG || this.held.borrow().is_some() {
                 return;
             }
-            let Some(over) = this.over.borrow().clone() else { return };
-            let (Some((px, py)), (gx, gy)) = (pointer(&tile, x + dx, y + dy), grip.get()) else { return };
-            this.drag_to(n.borrow_mut().get_or_insert_with(|| this.take(&over, &tile)), (px - gx, py - gy));
             // no longer a press
             g.set_state(gtk::EventSequenceState::Claimed);
-        });
-        let weak = Rc::downgrade(self);
-        drag.connect_drag_end(move |_, _, _| {
-            let (Some(this), Some(Drag { squares, held })) = (weak.upgrade(), now.take()) else { return };
-            if let Some(over) = squares.parent().and_downcast::<gtk::Overlay>() {
-                over.remove_overlay(&squares);
-                held.iter().for_each(|h| over.remove_overlay(&h.outline));
-            }
-            this.drop_all(&held);
+            this.take(g, &tile, at);
         });
         tile.add_controller(drag);
     }
 
     /// Pick up the one with the pointer, and the others that are selected.
-    fn take(&self, over: &gtk::Overlay, tile: &gtk::Widget) -> Drag {
+    fn take(self: &Rc<Self>, gesture: &gtk::GestureDrag, tile: &gtk::Widget, grip: (f64, f64)) {
+        let (Some(over), Some(device), Some(surface)) = (self.over.borrow().clone(), gesture.device(), tile.native().and_then(|n| n.surface())) else { return };
         self.close_menu();
         self.choose_with(tile);
         let grid = grid(self.screen.get());
+        let (mut held, mut files, mut pictures) = (vec![], vec![], vec![]);
+        for s in self.shown.borrow().iter().filter(|s| s.tile == *tile || self.chosen.borrow().contains(&s.key)) {
+            let from = grid.place(s.slot, ONE);
+            let one = Held { key: s.key.clone(), from, outline: desk::outline(true), slot: s.slot };
+            // as they are now, not as they look while they are away
+            pictures.push((gtk::WidgetPaintable::new(Some(&s.tile)).current_image(), from));
+            if let Target::File(f) = &s.icon.target {
+                files.push(f.path.clone());
+            }
+            held.insert(if s.tile == *tile { 0 } else { held.len() }, one);
+        }
+        let Some(first) = held.first().map(|h| h.from) else { return };
+        // the places of the user and drives stay what they are: only files go to apps
+        let mut content = vec![gdk::ContentProvider::for_value(&Ours.to_value())];
+        if !files.is_empty() {
+            let list: Vec<gio::File> = files.iter().map(gio::File::for_path).collect();
+            content.insert(0, gdk::ContentProvider::for_value(&gdk::FileList::from_array(&list).to_value()));
+        }
+        // GTK only sees Ctrl when it is pressed later
+        let copy = device.seat().keyboard().is_some_and(|k| k.modifier_state().contains(gdk::ModifierType::CONTROL_MASK));
+        let actions = if copy { gdk::DragAction::COPY } else { gdk::DragAction::COPY | gdk::DragAction::MOVE };
+        let Some(drag) = gdk::Drag::begin(&surface, &device, &gdk::ContentProvider::new_union(&content), actions, 0.0, 0.0) else { return };
+        // their pictures, as they were beside each other
+        let corner = pictures.iter().fold((first.x, first.y), |c, (_, a)| (c.0.min(a.x), c.1.min(a.y)));
+        let all = gtk::Fixed::new();
+        for (picture, a) in &pictures {
+            let p = gtk::Picture::for_paintable(picture);
+            p.set_size_request(a.w, a.h);
+            all.put(&p, (a.x - corner.0) as f64, (a.y - corner.1) as f64);
+        }
+        drag.set_hotspot(first.x - corner.0 + grip.0 as i32, first.y - corner.1 + grip.1 as i32);
+        gtk::DragIcon::for_drag(&drag).set_child(Some(&all));
+
         let squares = desk::squares(grid, self.screen.get());
-        let chosen = self.chosen.borrow();
-        let mut held: Vec<Held> = self
-            .shown
-            .borrow()
-            .iter()
-            .filter(|s| s.tile == *tile || chosen.contains(&s.key))
-            .map(|s| Held { tile: s.tile.clone().upcast(), from: grid.place(s.slot, ONE), outline: desk::outline(true), slot: s.slot })
-            .collect();
-        held.sort_by_key(|h| h.tile != *tile);
         held.iter().for_each(|h| over.add_overlay(&h.outline));
         over.add_overlay(&squares);
         // right over the wallpaper
-        squares.insert_after(over, over.child().as_ref());
-        // above all the others
-        for h in held.iter().rev() {
-            h.tile.insert_before(over, None::<&gtk::Widget>);
-            h.tile.add_css_class("held");
+        squares.insert_after(&over, over.child().as_ref());
+        for s in self.shown.borrow().iter().filter(|s| held.iter().any(|h| h.key == s.key)) {
+            s.tile.add_css_class("held");
         }
-        Drag { squares, held }
+        self.held.replace(Some(Drag { squares, grip, held, files }));
+        // a quick one can be over a window before anything is heard of it here
+        self.show_held(None);
+        // dropped in an app, or nowhere: they stay where they are
+        let weak = Rc::downgrade(self);
+        drag.connect_cancel(move |_, _| drop(weak.upgrade().map(|this| this.let_go())));
+        // GDK keeps the drag as long as it lasts
+        let weak = Rc::downgrade(self);
+        drag.connect_dnd_finished(move |_| drop(weak.upgrade().map(|this| this.let_go())));
+
+        // the button comes up elsewhere: no gesture hears of it
+        let tile = tile.clone();
+        glib::idle_add_local_once(move || {
+            for w in [tile.upcast_ref(), over.upcast_ref::<gtk::Widget>()] {
+                let all = w.observe_controllers();
+                (0..all.n_items()).filter_map(|i| all.item(i).and_downcast::<gtk::Gesture>()).for_each(|g| g.reset());
+            }
+        });
     }
 
-    fn drag_to(&self, drag: &mut Drag, (x, y): (f64, f64)) {
-        let (grid, (w, h)) = (grid(self.screen.get()), self.screen.get());
-        let Some(first) = drag.held.first().map(|h| h.from) else { return };
-        let mut taken = self.widgets.borrow().clone();
-        taken.extend(self.shown.borrow().iter().filter(|s| !drag.held.iter().any(|h| s.tile == h.tile)).map(|s| grid.block(s.slot, ONE)));
-        let by = (x - first.x as f64, y - first.y as f64);
-        for held in &mut drag.held {
-            let (x, y) = (held.from.x as f64 + by.0, held.from.y as f64 + by.1);
-            let Some(slot) = grid.nearest(ONE, (x, y), &taken) else { return };
-            held.slot = slot;
+    /// The drag is over.
+    fn let_go(&self) -> Vec<Held> {
+        let Some(Drag { squares, held, .. }) = self.held.take() else { return vec![] };
+        if let Some(over) = squares.parent().and_downcast::<gtk::Overlay>() {
+            over.remove_overlay(&squares);
+            held.iter().for_each(|h| over.remove_overlay(&h.outline));
+        }
+        self.mark(None);
+        self.shown.borrow().iter().for_each(|s| s.tile.remove_css_class("held"));
+        held
+    }
+
+    /// Where they go when they are dropped here, with the pointer at `at`.
+    fn show_held(&self, at: Option<(f64, f64)>) {
+        let mut drag = self.held.borrow_mut();
+        let Some(Drag { squares, grip, held, .. }) = &mut *drag else { return };
+        squares.set_visible(at.is_some());
+        held.iter().for_each(|h| h.outline.set_visible(at.is_some()));
+        let (Some((x, y)), Some(first)) = (at, held.first().map(|h| h.from)) else { return };
+        let grid = grid(self.screen.get());
+        let keys: Vec<String> = held.iter().map(|h| h.key.clone()).collect();
+        let mut taken = self.taken(&grid, &keys);
+        let by = (x - grip.0 - first.x as f64, y - grip.1 - first.y as f64);
+        for h in held {
+            let Some(slot) = grid.nearest(ONE, (h.from.x as f64 + by.0, h.from.y as f64 + by.1), &taken) else { return };
+            h.slot = slot;
             taken.push(grid.block(slot, ONE));
-            let to = grid.place(slot, ONE);
-            put(&held.outline, to);
-            put(&held.tile, Area { x: (x as i32).clamp(0, (w - to.w).max(0)), y: (y as i32).clamp(0, (h - to.h).max(0)), w: to.w, h: to.h });
+            put(&h.outline, grid.place(slot, ONE));
         }
     }
 
     fn drop_all(self: &Rc<Self>, held: &[Held]) {
         {
             let mut shown = self.shown.borrow_mut();
-            // they can have been built again in the meantime
-            if !held.iter().all(|h| shown.iter().any(|s| s.tile == h.tile)) {
-                return;
-            }
             let mut kept = self.kept.borrow_mut();
             // the others stay where they are too, instead of moving up
             for s in shown.iter_mut() {
-                let to = held.iter().find(|h| s.tile == h.tile).map(|h| h.slot);
+                let to = held.iter().find(|h| s.key == h.key).map(|h| h.slot);
                 s.slot = to.unwrap_or(s.slot);
                 match kept.iter_mut().find(|(key, _)| *key == s.key) {
                     Some(k) => k.1 = to.unwrap_or(k.1),
@@ -1188,10 +1272,7 @@ impl DesktopIcons {
         }
         self.save();
         let grid = grid(self.screen.get());
-        for h in held {
-            h.tile.remove_css_class("held");
-            put(&h.tile, grid.place(h.slot, ONE));
-        }
+        self.shown.borrow().iter().for_each(|s| put(&s.tile, grid.place(s.slot, ONE)));
         self.show();
     }
 
@@ -1616,7 +1697,11 @@ mod tests {
         std::fs::remove_file(state("opened")).unwrap();
         pick("icon.open");
         until("open from the menu", opened);
-        // no Settings, and then there is
+        // no Settings, and then there is; the window of a real one would lie
+        // over this one
+        if glib::find_program_in_path("splash-settings").is_some() {
+            script("splash-settings", "exit 1");
+        }
         pick("icon.settings");
         script("splash-settings", "echo \"$@\" > settings");
         pick("icon.settings");
@@ -1731,6 +1816,15 @@ mod tests {
         assert_eq!(to(onto("b.txt")), Into::Folder(root.join("home/Desktop")));
         assert_eq!(to(onto("This PC")), Into::Folder(root.join("home/Desktop")));
         assert_eq!(to(onto("Trash")), Into::Trash);
+        // with the pointer: a file from here into the folder; what is no file
+        // goes beside it
+        drag(&tile("b.txt").unwrap(), &at(&tile("deep").unwrap()));
+        until("dragged into it", || read("Desktop/deep/b.txt") == "b" && tile("b.txt").is_none());
+        let was = corner("deep");
+        drag(&tile("Home").unwrap(), &at(&tile("deep").unwrap()));
+        until("beside the folder", || corner("Home") != (at_low.x, at_low.y));
+        assert!(corner("deep") == was && corner("Home") != was && icons.held.borrow().is_none());
+        assert!(!every::<gtk::Box>(&over).iter().any(|b| b.has_css_class("desktop-target") || b.has_css_class("held") || b.has_css_class("into")));
         // the folder into itself: it stays
         icons.bring(vec![root.join("home/Desktop/deep")], to(onto("deep")), true, onto("deep"));
         settle(400);
