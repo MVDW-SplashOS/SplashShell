@@ -62,6 +62,11 @@ pub fn primary_monitor() -> Option<String> {
     reply["primary"].as_str().filter(|p| !p.is_empty()).map(String::from)
 }
 
+/// Is Ctrl held (splash-windows plugin)?
+pub fn ctrl() -> bool {
+    call("splash-windows/ctrl", json!({})).is_some_and(|r| r["ctrl"] == true)
+}
+
 pub fn output() -> Option<u64> {
     OUTPUT.with(Cell::get)
 }

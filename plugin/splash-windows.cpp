@@ -25,9 +25,16 @@
  *                                   that Passwords offers at a field; a click
  *                                   on those is not elsewhere.
  *                                   (that is "splash-windows-chosen")
+ *   splash-windows/ctrl             {"ctrl": whether that key is held}; the
+ *                                   desktop has no keyboard to know it from
+ *
+ * With Ctrl, held before or pressed during it, a drag between apps copies: an
+ * app does not hear of the keyboard while it drags, and only knows of keys
+ * before that when it had the focus.
  */
 #include <wayfire/core.hpp>
 #include <wayfire/output.hpp>
+#include <wayfire/seat.hpp>
 #include <wayfire/output-layout.hpp>
 #include <wayfire/plugin.hpp>
 #include <wayfire/signal-definitions.hpp>
@@ -225,6 +232,68 @@ class splash_windows_t : public wf::plugin_interface_t
     {
         last.clicked = false;
         elsewhere();
+    };
+
+    static bool ctrl()
+    {
+        return wf::get_core().seat->get_keyboard_modifiers() & WLR_MODIFIER_CTRL;
+    }
+
+    /* What wlroots picks when both sides of the drag can. */
+    static void choose_drag_action()
+    {
+        auto seat   = wf::get_core().get_current_seat();
+        auto source = seat->drag ? seat->drag->source : nullptr;
+        const uint32_t action = ctrl() ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY : WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
+        if (!source)
+        {
+            return;
+        }
+
+        source->compositor_action = action;
+        // it only picks again when the app below the pointer answers, which
+        // need not happen before the drop
+        wlr_data_offer *offer;
+        wl_list_for_each(offer, &seat->drag_offers, link)
+        {
+            const uint32_t can = offer->actions & std::max(source->actions, 0);
+            if ((offer->source != source) || !can || offer->in_ask)
+            {
+                continue;
+            }
+
+            const uint32_t wanted = (action & can) ? action : (offer->preferred_action & can);
+            // as wlroots: without a wish the first there is
+            const auto now = wl_data_device_manager_dnd_action(wanted ? wanted : (can & -can));
+            if (now != source->current_dnd_action)
+            {
+                wlr_data_source_dnd_action(source, now);
+                if (wl_resource_get_version(offer->resource) >= WL_DATA_OFFER_ACTION_SINCE_VERSION)
+                {
+                    wl_data_offer_send_action(offer->resource, now);
+                }
+            }
+        }
+    }
+
+    wf::signal::connection_t<wf::input_event_signal<wlr_pointer_motion_event>> on_motion =
+        [=] (wf::input_event_signal<wlr_pointer_motion_event>*) { choose_drag_action(); };
+    wf::signal::connection_t<wf::input_event_signal<wlr_pointer_motion_absolute_event>> on_motion_absolute =
+        [=] (wf::input_event_signal<wlr_pointer_motion_absolute_event>*) { choose_drag_action(); };
+
+    wf::wl_idle_call key_counted;
+    wf::signal::connection_t<wf::post_input_event_signal<wlr_keyboard_key_event>> on_key_done =
+        [=] (wf::post_input_event_signal<wlr_keyboard_key_event>*)
+    {
+        // wlroots only counts the key after this
+        key_counted.run_once([] { choose_drag_action(); });
+    };
+
+    wf::ipc::method_callback ipc_ctrl = [=] (const wf::json_t&) -> wf::json_t
+    {
+        auto answer = wf::ipc::json_ok();
+        answer["ctrl"] = ctrl();
+        return answer;
     };
 
     wf::signal::connection_t<wf::ipc::client_disconnected_signal> on_gone =
@@ -480,10 +549,14 @@ class splash_windows_t : public wf::plugin_interface_t
         wf::get_core().connect(&on_touch);
         wf::get_core().connect(&on_touch_up);
         wf::get_core().connect(&on_key);
+        wf::get_core().connect(&on_key_done);
+        wf::get_core().connect(&on_motion);
+        wf::get_core().connect(&on_motion_absolute);
         ipc_repo->connect(&on_gone);
         ipc_repo->register_method("splash-windows/watch", ipc_watch);
         ipc_repo->register_method("splash-windows/watch-right", ipc_watch_right);
         ipc_repo->register_method("splash-windows/do", ipc_do);
+        ipc_repo->register_method("splash-windows/ctrl", ipc_ctrl);
     }
 
     void fini() override
@@ -491,6 +564,7 @@ class splash_windows_t : public wf::plugin_interface_t
         ipc_repo->unregister_method("splash-windows/watch");
         ipc_repo->unregister_method("splash-windows/watch-right");
         ipc_repo->unregister_method("splash-windows/do");
+        ipc_repo->unregister_method("splash-windows/ctrl");
         wf::get_core().default_wm = std::make_unique<wf::window_manager_t>();
     }
 };

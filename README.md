@@ -221,7 +221,9 @@ the place of Wayfire's window manager object; when such a request follows a
 click on that window (not a double click, a drag or a shortcut) it tells the
 shell, which opens its menu there. So it works in every app, Flatpaks too.
 While no shell listens (`splash-windows/watch`) the button maximizes.
-`splash-windows/do {id, action}` does what was picked. A `~/.config/wayfire.ini`
+`splash-windows/do {id, action}` does what was picked. It also makes a drag
+between apps copy while Ctrl is held, and tells whether it is
+(`splash-windows/ctrl`). A `~/.config/wayfire.ini`
 of your own needs `splash-windows` in its `plugins`.
 
 Every surface is a GTK4 window on wlr-layer-shell (gtk4-layer-shell). The

@@ -726,7 +726,7 @@ impl DesktopIcons {
             if this.opacity.get() < 1.0 || this.shown.borrow().is_empty() || !this.is_free(x, y) {
                 return;
             }
-            let before = if g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) { this.chosen.borrow().clone() } else { vec![] };
+            let before = if with_ctrl(g) { this.chosen.borrow().clone() } else { vec![] };
             b.replace(Some(Band { from: (x, y), before, drawn: None }));
         });
         let (weak, b) = (Rc::downgrade(self), band.clone());
@@ -831,7 +831,11 @@ impl DesktopIcons {
         t.connect_drop(move |t, v, x, y| {
             let Some(this) = weak.upgrade() else { return false };
             this.show_hint(None);
-            if this.held.borrow().is_some() && this.held_onto(x, y).is_none() {
+            // with Ctrl only copying is offered
+            let may_move = t.current_drop().is_none_or(|d| d.actions().contains(gdk::DragAction::MOVE));
+            // files that stay here are copied with it, all else only moves
+            let copies = !may_move && this.shows_files() && this.held.borrow().as_ref().is_some_and(|d| !d.files.is_empty());
+            if this.held.borrow().is_some() && this.held_onto(x, y).is_none() && !copies {
                 this.show_held(Some((x, y)));
                 let held = this.let_go();
                 this.drop_all(&held);
@@ -840,8 +844,6 @@ impl DesktopIcons {
             let ours = this.held.borrow().as_ref().map(|d| d.files.clone());
             let Some(files) = ours.or_else(|| v.get::<gdk::FileList>().ok().map(|l| paths(&l))) else { return false };
             let Some(to) = this.goes_to(x, y).filter(|_| !files.is_empty()) else { return false };
-            // with Ctrl only copying is offered
-            let may_move = t.current_drop().is_none_or(|d| d.actions().contains(gdk::DragAction::MOVE));
             this.bring(files, to, may_move, (x, y));
             true
         });
@@ -1108,7 +1110,7 @@ impl DesktopIcons {
         let (weak, i) = (Rc::downgrade(self), icon.clone());
         click.connect_released(move |g, presses, _, _| {
             let (Some(this), Some(tile)) = (weak.upgrade(), g.widget()) else { return };
-            let more = g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK);
+            let more = with_ctrl(g);
             match presses {
                 1 => {
                     let Some(key) = this.key_of(&tile) else { return };
@@ -1182,9 +1184,8 @@ impl DesktopIcons {
             let list: Vec<gio::File> = files.iter().map(gio::File::for_path).collect();
             content.insert(0, gdk::ContentProvider::for_value(&gdk::FileList::from_array(&list).to_value()));
         }
-        // GTK only sees Ctrl when it is pressed later
-        let copy = device.seat().keyboard().is_some_and(|k| k.modifier_state().contains(gdk::ModifierType::CONTROL_MASK));
-        let actions = if copy { gdk::DragAction::COPY } else { gdk::DragAction::COPY | gdk::DragAction::MOVE };
+        // with Ctrl Wayfire picks the first (splash-windows)
+        let actions = gdk::DragAction::COPY | gdk::DragAction::MOVE;
         let Some(drag) = gdk::Drag::begin(&surface, &device, &gdk::ContentProvider::new_union(&content), actions, 0.0, 0.0) else { return };
         // their pictures, as they were beside each other
         let corner = pictures.iter().fold((first.x, first.y), |c, (_, a)| (c.0.min(a.x), c.1.min(a.y)));
@@ -1339,6 +1340,12 @@ impl DesktopIcons {
         let menu = self.menu.take();
         menu.into_iter().for_each(desk::retire);
     }
+}
+
+/// Is Ctrl held? The background has no keyboard, so GTK only knows when no app
+/// has the focus.
+fn with_ctrl(g: &impl IsA<gtk::EventController>) -> bool {
+    g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) || crate::wayfire::ctrl()
 }
 
 fn paths(list: &gdk::FileList) -> Vec<PathBuf> {
