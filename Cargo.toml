@@ -6,6 +6,7 @@ description = "SplashOS desktop shell and login screen: GNOME-style top bar, ove
 license = "GPL-2.0-or-later"
 
 [dependencies]
+libc = "0.2"
 gtk = { package = "gtk4", version = "0.9", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
 gtk4-layer-shell = "0.5"

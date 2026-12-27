@@ -12,8 +12,12 @@
 //! together. A double click opens one in the file manager. Drives (all that Files has
 //! in its sidebar) are mounted first when they are not yet; their menu
 //! unmounts them. The background has no keyboard, so neither have these.
+//!
+//! Files dragged here from an app go to the Desktop folder, or to the folder,
+//! drive or trash whose icon they are dropped on.
 
 use crate::newfile::{self, New};
+use crate::ops;
 use crate::{apps, ask};
 use crate::desk::{self, Area, Block, Corner, Grid, Slot, Span};
 use crate::layout::BAR_HEIGHT;
@@ -320,6 +324,13 @@ struct Drag {
     held: Vec<Held>,
 }
 
+/// Where files from an app go when they are dropped.
+#[derive(Debug, PartialEq)]
+enum Into {
+    Folder(PathBuf),
+    Trash,
+}
+
 /// The rectangle that selects.
 struct Band {
     from: (f64, f64),
@@ -346,6 +357,10 @@ pub struct DesktopIcons {
     chosen: RefCell<Vec<String>>,
     /// draws the rectangle, on `over`
     band: RefCell<Option<gtk::GestureDrag>>,
+    /// takes files from apps, on `over`
+    drop: RefCell<Option<gtk::DropTarget>>,
+    /// shows where those would go: the grid, and the place in it
+    hint: RefCell<Option<(gtk::DrawingArea, gtk::Box)>>,
     menu: RefCell<Option<gtk::PopoverMenu>>,
     monitors: RefCell<Vec<gio::FileMonitor>>,
     /// follows UDisks once drives are to be shown
@@ -369,6 +384,8 @@ impl DesktopIcons {
             shown: RefCell::default(),
             chosen: RefCell::default(),
             band: RefCell::default(),
+            drop: RefCell::default(),
+            hint: RefCell::default(),
             menu: RefCell::default(),
             monitors: RefCell::default(),
             following: Cell::new(false),
@@ -420,6 +437,7 @@ impl DesktopIcons {
         if !same {
             self.clear();
             self.follow_band(over);
+            self.follow_drop(over);
             self.over.replace(Some(over.clone()));
             self.screen.set((width, height));
             self.show();
@@ -645,6 +663,162 @@ impl DesktopIcons {
         self.band.replace(Some(drag));
     }
 
+    // ---- files from apps ----------------------------------------------------------------
+
+    fn follow_drop(self: &Rc<Self>, over: &gtk::Overlay) {
+        self.show_hint(None);
+        if let Some(old) = self.drop.take() {
+            if let Some(w) = old.widget() {
+                w.remove_controller(&old);
+            }
+        }
+        let t = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
+        // to have what is dragged before it is dropped
+        t.set_preload(true);
+        // on Wayland only what was answered last is left of it later
+        let offered = Rc::new(Cell::new(gdk::DragAction::empty()));
+        let (weak, o) = (Rc::downgrade(self), offered.clone());
+        t.connect_accept(move |_, d| {
+            o.set(d.actions());
+            let there = weak.upgrade().is_some_and(|this| this.opacity.get() == 1.0 && this.on.borrow().iter().any(|k| k == "desktop-icons"));
+            there && d.formats().union_deserialize_types().contains_type(gdk::FileList::static_type())
+        });
+        let weak = Rc::downgrade(self);
+        let over_it = move |t: &gtk::DropTarget, x: f64, y: f64| {
+            let to = weak.upgrade().and_then(|this| {
+                this.show_hint(Some((x, y)));
+                this.goes_to(x, y)
+            });
+            let files = t.value_as::<gdk::FileList>().map(|l| paths(&l));
+            let moves = |to: &Into| match (to, &files) {
+                (Into::Folder(to), Some(files)) => same_disk(files, to),
+                _ => true,
+            };
+            match to {
+                None => gdk::DragAction::empty(),
+                Some(to) if offered.get().contains(gdk::DragAction::MOVE) && (moves(&to) || !offered.get().contains(gdk::DragAction::COPY)) => gdk::DragAction::MOVE,
+                Some(_) => gdk::DragAction::COPY,
+            }
+        };
+        let f = over_it.clone();
+        t.connect_enter(f);
+        t.connect_motion(over_it);
+        let weak = Rc::downgrade(self);
+        t.connect_leave(move |_| weak.upgrade().into_iter().for_each(|this| this.show_hint(None)));
+        let weak = Rc::downgrade(self);
+        t.connect_drop(move |t, v, x, y| {
+            let (Some(this), Ok(list)) = (weak.upgrade(), v.get::<gdk::FileList>()) else { return false };
+            this.show_hint(None);
+            let files = paths(&list);
+            let Some(to) = this.goes_to(x, y).filter(|_| !files.is_empty()) else { return false };
+            // with Ctrl only copying is offered
+            let may_move = t.current_drop().is_none_or(|d| d.actions().contains(gdk::DragAction::MOVE));
+            this.bring(files, to, may_move, (x, y));
+            true
+        });
+        over.add_controller(t.clone());
+        self.drop.replace(Some(t));
+    }
+
+    /// The icon here that files can be dropped on, and where they go then.
+    fn takes_files(&self, x: f64, y: f64) -> Option<(gtk::Box, Into)> {
+        let grid = grid(self.screen.get());
+        let shown = self.shown.borrow();
+        let s = shown.iter().find(|s| meets(&grid.place(s.slot, ONE), (x, y), (x, y)))?;
+        let to = match &s.icon.target {
+            Target::Uri(uri) if uri.starts_with("trash:") => Into::Trash,
+            // nothing of the user goes to the top of the system
+            Target::Uri(uri) => Into::Folder(gio::File::for_uri(uri).path().filter(|p| p.parent().is_some())?),
+            Target::File(f) => Some(Into::Folder(f.path.clone())).filter(|_| f.kind == FOLDER)?,
+            Target::Drive(d) => Into::Folder(d.mount.clone()?),
+        };
+        Some((s.tile.clone(), to))
+    }
+
+    fn goes_to(&self, x: f64, y: f64) -> Option<Into> {
+        // not to where they would not be seen
+        self.takes_files(x, y).map(|(_, to)| to).or_else(|| self.shows_files().then(|| Into::Folder(desktop_dir())))
+    }
+
+    /// Shows where files would go when they are dropped here.
+    fn show_hint(&self, at: Option<(f64, f64)>) {
+        let onto = at.and_then(|(x, y)| self.takes_files(x, y)).map(|(tile, _)| tile);
+        for s in self.shown.borrow().iter() {
+            if onto.as_ref() == Some(&s.tile) {
+                s.tile.add_css_class("into");
+            } else {
+                s.tile.remove_css_class("into");
+            }
+        }
+        let grid = grid(self.screen.get());
+        let free = at.filter(|_| onto.is_none() && self.shows_files()).and_then(|at| self.near(&grid, at, &self.taken(&grid, &[])));
+        let mut hint = self.hint.borrow_mut();
+        let Some(slot) = free else {
+            if let Some((squares, outline)) = hint.take() {
+                if let Some(over) = squares.parent().and_downcast::<gtk::Overlay>() {
+                    over.remove_overlay(&squares);
+                    over.remove_overlay(&outline);
+                }
+            }
+            return;
+        };
+        let Some(over) = self.over.borrow().clone() else { return };
+        let (_, outline) = hint.get_or_insert_with(|| {
+            let (squares, outline) = (desk::squares(grid, self.screen.get()), desk::outline(true));
+            over.add_overlay(&outline);
+            over.add_overlay(&squares);
+            // right over the wallpaper
+            squares.insert_after(&over, over.child().as_ref());
+            (squares, outline)
+        });
+        put(outline, grid.place(slot, ONE));
+    }
+
+    /// As in Files: within a disk things move, otherwise they are copied.
+    /// What has a name that is taken gets another.
+    fn bring(self: &Rc<Self>, files: Vec<PathBuf>, to: Into, may_move: bool, at: (f64, f64)) {
+        let to = match to {
+            Into::Trash => return files.iter().for_each(|f| self.trash(f)),
+            Into::Folder(to) => to,
+        };
+        let desktop = desktop_dir();
+        let here = to == desktop;
+        if here {
+            if let Err(e) = std::fs::create_dir_all(&to) {
+                return tell("The Desktop Folder Cannot Be Made", &to.to_string_lossy(), &e.to_string());
+            }
+        }
+        let moving = may_move && same_disk(&files, &to);
+        // there already: only their place changes
+        let mut there: Vec<PathBuf> = files.iter().filter(|f| here && moving && f.parent() == Some(&to)).cloned().collect();
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let busy = Rc::new(Cell::new(true));
+            let (b, title) = (busy.clone(), format!("{} {}", if moving { "Moving" } else { "Copying" }, if files.len() == 1 { "1 Item".into() } else { format!("{} Items", files.len()) }));
+            let id = format!("bring-{}", glib::monotonic_time());
+            let (i, name) = (id.clone(), to.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            // what is large only shows up when it is complete
+            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                if b.get() {
+                    let n = gio::Notification::new(&title);
+                    n.set_body(Some(&format!("To “{name}”")));
+                    gio::Application::default().inspect(|app| app.send_notification(Some(&i), &n));
+                }
+            });
+            let report = gio::spawn_blocking(move || ops::transfer(&files, &to, moving, ops::Taken::KeepBoth, &ops::Progress::default())).await.unwrap_or_default();
+            busy.set(false);
+            gio::Application::default().inspect(|app| app.withdraw_notification(&id));
+            if here {
+                there.extend(report.moved.into_iter().map(|(_, to)| to));
+                this.put_files(&there, at);
+                this.choose(there.iter().map(|p| key(p)).collect());
+            }
+            if !report.errors.is_empty() {
+                tell(if moving { "Not Everything Was Moved" } else { "Not Everything Was Copied" }, "", &report.errors.join("\n"));
+            }
+        });
+    }
+
     /// Are the files of the user on the desktop?
     pub fn shows_files(&self) -> bool {
         let on = self.on.borrow();
@@ -692,7 +866,7 @@ impl DesktopIcons {
                 let path = to.clone();
                 // a template can be large
                 match gio::spawn_blocking(move || new.make(&path)).await {
-                    Ok(Ok(())) => this.put_file(&to, at),
+                    Ok(Ok(())) => this.put_files(&[to], at),
                     Ok(Err(e)) => tell("The File Was Not Made", &name, &e.to_string()),
                     Err(_) => tell("The File Was Not Made", &name, ""),
                 }
@@ -700,17 +874,31 @@ impl DesktopIcons {
         });
     }
 
-    /// A new file goes where the menu was.
-    fn put_file(self: &Rc<Self>, path: &Path, (x, y): (f64, f64)) {
-        let (grid, key) = (grid(self.screen.get()), key(path));
+    /// The squares that have something, not counting these icons.
+    fn taken(&self, grid: &Grid, not: &[String]) -> Vec<Block> {
         let mut taken = self.widgets.borrow().clone();
-        // it can be there already, somewhere else
-        taken.extend(self.shown.borrow().iter().filter(|s| s.key != key).map(|s| grid.block(s.slot, ONE)));
-        if let Some(slot) = grid.nearest(ONE, (x - grid.step as f64 / 2.0, y - grid.step as f64 / 2.0), &taken) {
-            self.kept.borrow_mut().retain(|(k, _)| *k != key);
+        taken.extend(self.shown.borrow().iter().filter(|s| !not.contains(&s.key)).map(|s| grid.block(s.slot, ONE)));
+        taken
+    }
+
+    /// The free place around this point.
+    fn near(&self, grid: &Grid, (x, y): (f64, f64), taken: &[Block]) -> Option<Slot> {
+        let half = (grid.step - grid.gap) as f64 / 2.0;
+        grid.nearest(ONE, (x - half, y - half), taken)
+    }
+
+    /// New files go where the menu was, or where they were dropped.
+    fn put_files(self: &Rc<Self>, paths: &[PathBuf], at: (f64, f64)) {
+        let (grid, keys) = (grid(self.screen.get()), paths.iter().map(|p| key(p)).collect::<Vec<_>>());
+        // they can be there already, somewhere else
+        let mut taken = self.taken(&grid, &keys);
+        self.kept.borrow_mut().retain(|(k, _)| !keys.contains(k));
+        for key in keys {
+            let Some(slot) = self.near(&grid, at, &taken) else { break };
+            taken.push(grid.block(slot, ONE));
             self.kept.borrow_mut().push((key, slot));
-            self.save();
         }
+        self.save();
         self.show();
     }
 
@@ -735,8 +923,8 @@ impl DesktopIcons {
         });
     }
 
-    fn trash(self: &Rc<Self>, file: &File) {
-        let (this, path) = (self.clone(), file.path.clone());
+    fn trash(self: &Rc<Self>, path: &Path) {
+        let (this, path) = (self.clone(), path.to_path_buf());
         glib::spawn_future_local(async move {
             if let Err(e) = gio::File::for_path(&path).trash_future(glib::Priority::DEFAULT).await {
                 tell("Not Moved to the Trash", &path.file_name().unwrap_or_default().to_string_lossy(), e.message());
@@ -946,7 +1134,7 @@ impl DesktopIcons {
         if many {
             if !files.is_empty() {
                 let (this, label) = (self.clone(), if files.len() == 1 { "Move 1 File to Trash".into() } else { format!("Move {} Files to Trash", files.len()) });
-                add("trash", &label, Box::new(move || files.iter().for_each(|f| this.trash(f))));
+                add("trash", &label, Box::new(move || files.iter().for_each(|f| this.trash(&f.path))));
             }
         } else if let Target::Drive(d @ Drive { mount: Some(_), .. }) = &icon.target {
             let (this, d) = (self.clone(), d.clone());
@@ -955,7 +1143,7 @@ impl DesktopIcons {
             let (this, file) = (self.clone(), f.clone());
             add("rename", "Rename…", Box::new(move || this.rename(&file)));
             let (this, file) = (self.clone(), f.clone());
-            add("trash", "Move to Trash", Box::new(move || this.trash(&file)));
+            add("trash", "Move to Trash", Box::new(move || this.trash(&file.path)));
         }
         add("settings", "Desktop Settings…", Box::new(settings));
         let popover = gtk::PopoverMenu::from_model(Some(&menu));
@@ -981,6 +1169,17 @@ impl DesktopIcons {
         let menu = self.menu.take();
         menu.into_iter().for_each(desk::retire);
     }
+}
+
+fn paths(list: &gdk::FileList) -> Vec<PathBuf> {
+    list.files().iter().filter_map(|f| f.path()).collect()
+}
+
+/// Are these on the disk of the folder `to`? It need not exist yet.
+fn same_disk(files: &[PathBuf], to: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let to = to.ancestors().find_map(|p| p.metadata().ok()).map(|m| m.dev());
+    files.iter().all(|f| f.symlink_metadata().is_ok_and(|m| Some(m.dev()) == to))
 }
 
 /// Does this area touch the rectangle from `a` to `b`?
@@ -1402,6 +1601,51 @@ mod tests {
         until("moved together", || corner("This PC") == (pc.0 - 3 * here.step, pc.1) && corner("Trash") == (bin.0 - 3 * here.step, bin.1));
         assert_eq!(chosen(), all);
         shot(&window, "moved-together");
+        // files from an app: next to each other where they are dropped, under
+        // a free name; on a folder, in there; on the trash, in there
+        let from = root.join("home/from");
+        std::fs::create_dir_all(from.join("deep")).unwrap();
+        std::fs::create_dir_all(root.join("home/Desktop")).unwrap();
+        for (f, text) in [("from/a.txt", "new"), ("from/b.txt", "b"), ("from/deep/c", "c"), ("Desktop/a.txt", "old"), ("from/d.txt", "d"), ("from/e.txt", "e")] {
+            std::fs::write(root.join("home").join(f), text).unwrap();
+        }
+        until("the old one", || tile("a.txt").is_some());
+        let read = |f: &str| std::fs::read_to_string(root.join("home").join(f)).unwrap_or_default();
+        let place = |col, row| {
+            let a = here.place(Slot { col, row }, ONE);
+            ((a.x + side / 2) as f64, (a.y + side / 2) as f64)
+        };
+        let to = |(x, y): (f64, f64)| icons.goes_to(x, y).unwrap();
+        let free = place(3, 3);
+        icons.show_hint(Some(free));
+        assert!(every::<gtk::Box>(&over).iter().any(|b| b.has_css_class("desktop-target")));
+        shot(&window, "hint");
+        icons.show_hint(None);
+        assert!(!every::<gtk::Box>(&over).iter().any(|b| b.has_css_class("desktop-target")));
+        icons.bring(["a.txt", "b.txt", "deep"].map(|f| from.join(f)).to_vec(), to(free), true, free);
+        until("dropped", || ["a (2).txt", "b.txt", "deep"].iter().all(|n| tile(n).is_some()));
+        assert_eq!((read("Desktop/a.txt"), read("Desktop/a (2).txt"), read("Desktop/deep/c")), ("old".into(), "new".into(), "c".into()));
+        assert!(!from.join("a.txt").exists() && !from.join("deep").exists());
+        assert_eq!(corner("a (2).txt"), (here.place(Slot { col: 3, row: 3 }, ONE).x, here.place(Slot { col: 3, row: 3 }, ONE).y));
+        assert_eq!(chosen(), ["a (2).txt", "b.txt", "deep"]);
+        // one that is here already only changes its place
+        let other = place(5, 1);
+        icons.bring(vec![root.join("home/Desktop/b.txt")], to(other), true, other);
+        until("another place", || corner("b.txt") == (here.place(Slot { col: 5, row: 1 }, ONE).x, here.place(Slot { col: 5, row: 1 }, ONE).y));
+        assert_eq!(read("Desktop/b.txt"), "b");
+        // with Ctrl: a copy
+        let onto = |name: &str| (corner(name).0 as f64 + 40.0, corner(name).1 as f64 + 40.0);
+        assert_eq!(to(onto("deep")), Into::Folder(root.join("home/Desktop/deep")));
+        icons.bring(vec![from.join("d.txt")], to(onto("deep")), false, onto("deep"));
+        until("in the folder", || read("Desktop/deep/d.txt") == "d" && from.join("d.txt").exists());
+        // a file is no folder: beside it
+        assert_eq!(to(onto("b.txt")), Into::Folder(root.join("home/Desktop")));
+        assert_eq!(to(onto("This PC")), Into::Folder(root.join("home/Desktop")));
+        assert_eq!(to(onto("Trash")), Into::Trash);
+        // the folder into itself: it stays
+        icons.bring(vec![root.join("home/Desktop/deep")], to(onto("deep")), true, onto("deep"));
+        settle(400);
+        assert_eq!(read("Desktop/deep/c"), "c");
         // the overview comes: seen through, and nothing to press
         icons.set_opacity(0.0);
         assert!(!tile("Home").unwrap().can_target() && tile("Home").unwrap().opacity() == 0.0);

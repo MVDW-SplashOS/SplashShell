@@ -48,6 +48,9 @@ mod mixer;
 mod motion;
 mod newfile;
 mod notify;
+// the same file as in SplashFiles, which uses all of it
+#[allow(dead_code)]
+mod ops;
 mod osd;
 mod overview;
 mod pictures;
