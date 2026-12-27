@@ -60,8 +60,19 @@ fn demo() -> bool {
     std::env::var("SPLASH_GREETER_DEMO").is_ok_and(|v| v == "1")
 }
 
+/// The login screen has no desktop portal: its session never reaches
+/// graphical-session.target, which the portal needs, and D-Bus does not say
+/// so. GTK and libadwaita would each wait 25 seconds for an answer before the
+/// first frame, a black screen after logging out. Before GTK starts.
+fn without_portals() {
+    let debug = std::env::var("GDK_DEBUG").unwrap_or_default();
+    std::env::set_var("GDK_DEBUG", format!("{debug} no-portals").trim_start());
+    std::env::set_var("ADW_DISABLE_PORTAL", "1");
+}
+
 /// `--greeter`: the login screen.
 pub fn run() -> glib::ExitCode {
+    without_portals();
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run_with_args::<&str>(&[])
