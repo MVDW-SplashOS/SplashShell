@@ -59,7 +59,7 @@ impl TopBar {
         self.window.present();
     }
 
-    /// Super+V (GNOME: the notification list / calendar).
+    /// Super+N: the notification list / calendar.
     pub fn toggle_calendar(&self) {
         toggle_menu(&self.clock_button);
     }

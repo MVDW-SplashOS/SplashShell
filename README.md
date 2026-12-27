@@ -115,7 +115,7 @@ like GNOME. The same binary is also the login screen
   overview; three-finger swipe up: overview, again: app grid, down: back;
   three-finger left/right: switch workspace (`vswipe`); `Super`+scroll
   switches workspaces; `Super+1..9` open (or focus) the dash's apps;
-  `Super+V` the notifications and the calendar, `Super+S` the quick settings, `Alt+F2` the
+  `Super+N` the notifications and the calendar, `Super+S` the quick settings, `Alt+F2` the
   search, `Super+P` a login of Passwords, which is typed in the app in use; dragging a window to the top / side edge maximizes / tiles it;
   `Super+Up/Down/Left/Right` maximize, restore, tile.
 - **Window buttons** (`src/windows.rs`) - minimize, maximize and close. A
@@ -221,7 +221,11 @@ the place of Wayfire's window manager object; when such a request follows a
 click on that window (not a double click, a drag or a shortcut) it tells the
 shell, which opens its menu there. So it works in every app, Flatpaks too.
 While no shell listens (`splash-windows/watch`) the button maximizes.
-`splash-windows/do {id, action}` does what was picked. It also makes a drag
+`splash-windows/do {id, action}` does what was picked. `Super+C`,
+`Super+X` and `Super+V` copy, cut and paste: the app in use gets Ctrl+C and so
+on, a terminal Ctrl+Shift+C. Settings › Keyboard switches them off
+(`copy-paste-keys` in the shell's settings, `src/copykeys.rs`), apps keep their
+own Ctrl keys either way. The plugin also makes a drag
 between apps copy while Ctrl is held, and tells whether it is
 (`splash-windows/ctrl`). A `~/.config/wayfire.ini`
 of your own needs `splash-windows` in its `plugins`.
@@ -439,7 +443,7 @@ The shell is the desktop's notification service
 - A banner under the top bar, one at a time, for five seconds. It stays while
   the pointer is on it; an urgent one stays until it is answered and also
   shows over fullscreen windows.
-- All of them wait in the clock's menu (`Super+V`), until the shell ends;
+- All of them wait in the clock's menu (`Super+N`), until the shell ends;
   a dot next to the clock says that there are new ones.
 - *Do Not Disturb* in that menu keeps banners away, except urgent ones.
 - A click does what the app asked for, or else goes to the app (from the

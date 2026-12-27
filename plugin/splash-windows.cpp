@@ -28,10 +28,15 @@
  *   splash-windows/ctrl             {"ctrl": whether that key is held}; the
  *                                   desktop has no keyboard to know it from
  *
+ * Super+C, Super+X and Super+V copy, cut and paste as on a Mac (options copy,
+ * cut and paste): the app in use gets the keys it knows for that, Ctrl+C and
+ * so on, and a terminal, where those mean something else, Ctrl+Shift+C.
+ *
  * With Ctrl, held before or pressed during it, a drag between apps copies: an
  * app does not hear of the keyboard while it drags, and only knows of keys
  * before that when it had the focus.
  */
+#include <wayfire/bindings-repository.hpp>
 #include <wayfire/core.hpp>
 #include <wayfire/output.hpp>
 #include <wayfire/seat.hpp>
@@ -53,10 +58,13 @@
 #include "splash-tiling.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <functional>
+#include <string>
 #include <vector>
 #include <linux/input-event-codes.h>
+#include <xkbcommon/xkbcommon.h>
 #include <wayfire/nonstd/wlroots-full.hpp>
 
 // wlr_xdg_shell.h needs headers that wayland-scanner makes; these two do not
@@ -280,6 +288,121 @@ class splash_windows_t : public wf::plugin_interface_t
         [=] (wf::input_event_signal<wlr_pointer_motion_event>*) { choose_drag_action(); };
     wf::signal::connection_t<wf::input_event_signal<wlr_pointer_motion_absolute_event>> on_motion_absolute =
         [=] (wf::input_event_signal<wlr_pointer_motion_absolute_event>*) { choose_drag_action(); };
+
+    wf::option_wrapper_t<wf::keybinding_t> copy_key{"splash-windows/copy"};
+    wf::option_wrapper_t<wf::keybinding_t> cut_key{"splash-windows/cut"};
+    wf::option_wrapper_t<wf::keybinding_t> paste_key{"splash-windows/paste"};
+
+    static bool is_terminal(wlr_surface *surface)
+    {
+        auto view = wf::wl_surface_to_wayfire_view(surface->resource);
+        auto id   = view ? view->get_app_id() : "";
+        std::transform(id.begin(), id.end(), id.begin(), [] (unsigned char c) { return std::tolower(c); });
+        // Terminal, xterm, WezTerm, Terminator, ...
+        for (auto name : {"term", "konsole", "org.gnome.console", "kitty", "alacritty", "foot", "ghostty", "ptyxis",
+            "tilix", "yakuake", "guake", "blackbox"})
+        {
+            if (id.find(name) != std::string::npos)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /* The key that types this letter now, or else (Greek, Cyrillic) the one
+     * that does on most keyboards, which apps go by then. */
+    static uint32_t key_for(wlr_keyboard *keyboard, xkb_keysym_t letter, uint32_t usual)
+    {
+        const auto layout = xkb_state_serialize_layout(keyboard->xkb_state, XKB_STATE_LAYOUT_EFFECTIVE);
+        const auto last   = xkb_keymap_max_keycode(keyboard->keymap);
+        for (auto code = std::max<xkb_keycode_t>(xkb_keymap_min_keycode(keyboard->keymap), 8); code <= last; code++)
+        {
+            const xkb_keysym_t *syms;
+            if ((xkb_keymap_key_get_syms_by_level(keyboard->keymap, code, layout, 0, &syms) == 1) && (syms[0] == letter))
+            {
+                return code - 8;
+            }
+        }
+
+        return usual;
+    }
+
+    /* Types Ctrl and this letter in what has the keyboard. */
+    static bool type(xkb_keysym_t letter, uint32_t usual)
+    {
+        auto seat     = wf::get_core().get_current_seat();
+        auto keyboard = wlr_seat_get_keyboard(seat);
+        auto surface  = seat->keyboard_state.focused_surface;
+        if (!surface || !keyboard || !keyboard->keymap || !keyboard->xkb_state)
+        {
+            return false;
+        }
+
+        const bool terminal = is_terminal(surface);
+        if (terminal && (letter == XKB_KEY_x))
+        {
+            // nothing can be cut out of one, and programs get Ctrl+X
+            return true;
+        }
+
+        std::vector<uint32_t> keys{KEY_LEFTCTRL};
+        if (terminal)
+        {
+            keys.push_back(KEY_LEFTSHIFT);
+        }
+
+        keys.push_back(key_for(keyboard, letter, usual));
+
+        // Super is still held: not for the app, as long as this takes
+        std::vector<uint32_t> held;
+        for (auto key : wf::get_core().seat->get_pressed_keys())
+        {
+            if ((key == KEY_LEFTMETA) || (key == KEY_RIGHTMETA))
+            {
+                held.push_back(key);
+            }
+        }
+
+        const uint32_t now = wf::get_current_time();
+        auto send = [&] (uint32_t key, bool down)
+        {
+            wlr_seat_keyboard_notify_key(seat, now, key, down ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+        };
+
+        auto with = keyboard->modifiers;
+        with.latched   = 0;
+        with.depressed = WLR_MODIFIER_CTRL | (terminal ? WLR_MODIFIER_SHIFT : 0);
+        for (auto key : held)
+        {
+            send(key, false);
+        }
+
+        // Wayland apps go by the modifiers, those of X11 by the keys
+        wlr_seat_keyboard_notify_modifiers(seat, &with);
+        for (auto key : keys)
+        {
+            send(key, true);
+        }
+
+        for (auto key = keys.rbegin(); key != keys.rend(); ++key)
+        {
+            send(*key, false);
+        }
+
+        for (auto key : held)
+        {
+            send(key, true);
+        }
+
+        wlr_seat_keyboard_notify_modifiers(seat, &keyboard->modifiers);
+        return true;
+    }
+
+    wf::key_callback on_copy  = [=] (const wf::keybinding_t&) { return type(XKB_KEY_c, KEY_C); };
+    wf::key_callback on_cut   = [=] (const wf::keybinding_t&) { return type(XKB_KEY_x, KEY_X); };
+    wf::key_callback on_paste = [=] (const wf::keybinding_t&) { return type(XKB_KEY_v, KEY_V); };
 
     wf::wl_idle_call key_counted;
     wf::signal::connection_t<wf::post_input_event_signal<wlr_keyboard_key_event>> on_key_done =
@@ -550,6 +673,9 @@ class splash_windows_t : public wf::plugin_interface_t
         wf::get_core().connect(&on_touch_up);
         wf::get_core().connect(&on_key);
         wf::get_core().connect(&on_key_done);
+        wf::get_core().bindings->add_key(copy_key, &on_copy);
+        wf::get_core().bindings->add_key(cut_key, &on_cut);
+        wf::get_core().bindings->add_key(paste_key, &on_paste);
         wf::get_core().connect(&on_motion);
         wf::get_core().connect(&on_motion_absolute);
         ipc_repo->connect(&on_gone);
@@ -561,6 +687,11 @@ class splash_windows_t : public wf::plugin_interface_t
 
     void fini() override
     {
+        for (auto callback : {&on_copy, &on_cut, &on_paste})
+        {
+            wf::get_core().bindings->rem_binding(callback);
+        }
+
         ipc_repo->unregister_method("splash-windows/watch");
         ipc_repo->unregister_method("splash-windows/watch-right");
         ipc_repo->unregister_method("splash-windows/do");

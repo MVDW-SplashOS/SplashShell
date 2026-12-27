@@ -28,6 +28,7 @@ mod capture;
 mod coverage;
 mod ask;
 mod desk;
+mod copykeys;
 mod desktopicons;
 mod effects;
 mod folders;
@@ -321,6 +322,7 @@ fn start(app: &adw::Application) {
 
     effects::follow();
     input::follow();
+    copykeys::follow();
     windows::follow();
     tiling::follow();
     handles::follow();

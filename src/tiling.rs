@@ -22,7 +22,7 @@ struct Choice {
     gap: i64,
 }
 
-fn values(file: &Path) -> Map<String, Value> {
+pub fn values(file: &Path) -> Map<String, Value> {
     std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 

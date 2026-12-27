@@ -4,5 +4,20 @@
 		<_short>SplashOS Windows</_short>
 		<_long>The menu of the maximize button: tells splash-shell when it is clicked, and does what was picked. Driven over IPC.</_long>
 		<category>Desktop</category>
+		<option name="copy" type="key">
+			<_short>Copy</_short>
+			<_long>In the app in use, which gets the keys it knows for it.</_long>
+			<default>&lt;super&gt; KEY_C</default>
+		</option>
+		<option name="cut" type="key">
+			<_short>Cut</_short>
+			<_long>In the app in use, which gets the keys it knows for it.</_long>
+			<default>&lt;super&gt; KEY_X</default>
+		</option>
+		<option name="paste" type="key">
+			<_short>Paste</_short>
+			<_long>In the app in use, which gets the keys it knows for it.</_long>
+			<default>&lt;super&gt; KEY_V</default>
+		</option>
 	</plugin>
 </wayfire>
