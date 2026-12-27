@@ -439,6 +439,9 @@ system gtk4-layer-shell, install it into the git-ignored `.devdeps/`:
 The shell is the desktop's notification service
 (`org.freedesktop.Notifications`, `src/notify.rs`). Apps that use GLib's
 `GNotification`, libnotify or the Flatpak portal need nothing else.
+Those of the other computers of a SplashOS account come from
+[SplashLink](https://github.com/MVDW-SplashOS/SplashLink), and say which computer
+they are from; it may also close those of apps here, when they were dismissed there.
 
 - A banner under the top bar, one at a time, for five seconds. It stays while
   the pointer is on it; an urgent one stays until it is answered and also

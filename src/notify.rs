@@ -262,8 +262,8 @@ impl Notifications {
             "Notify" => Some((self.notify(sender, args),).to_variant()),
             "CloseNotification" => {
                 let id = args.child_value(0).get::<u32>().unwrap_or(0);
-                // only one's own
-                if self.notes.borrow().iter().any(|n| n.id == id && n.sender == sender) {
+                // only one's own; and what was dismissed on another computer
+                if self.notes.borrow().iter().any(|n| n.id == id && (n.sender == sender || self.is_link(sender))) {
                     self.remove(id, Reason::Closed);
                 }
                 None
@@ -272,6 +272,14 @@ impl Notifications {
             "GetServerInformation" => Some(("splash-shell", "SplashOS", env!("CARGO_PKG_VERSION"), "1.2").to_variant()),
             _ => None,
         }
+    }
+
+    /// Whether that is splash-link, which has the notifications of the other
+    /// computers of the account.
+    fn is_link(&self, sender: &str) -> bool {
+        let bus = self.bus.borrow().clone();
+        let owner = bus.and_then(|b| b.call_sync(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", Some(&("com.splashos.Link",).to_variant()), None, gio::DBusCallFlags::NONE, 1000, gio::Cancellable::NONE).ok());
+        owner.and_then(|v| v.child_value(0).get::<String>()).is_some_and(|o| o == sender)
     }
 
     fn notify(self: &Rc<Self>, sender: &str, args: &glib::Variant) -> u32 {
@@ -283,6 +291,11 @@ impl Notifications {
         let app = hint("desktop-entry").and_then(|v| v.get::<String>()).and_then(|id| desktop_entry(&id));
         let allowed = app.as_ref().and_then(|a| a.id()).map_or(Allowed::All, |id| self.allowed(&id));
         let app_name = app.as_ref().map(|a| a.display_name().to_string()).unwrap_or_else(|| text(0, 60));
+        // shown on another computer of the account first (SplashLink)
+        let app_name = match hint("x-splash-link-from").and_then(|v| v.get::<String>()).filter(|_| self.is_link(sender)) {
+            Some(from) => format!("{app_name} on {}", from.chars().take(60).collect::<String>()),
+            None => app_name,
+        };
         let actions: Vec<String> = args.child_value(5).get().unwrap_or_default();
         let pairs: Vec<(String, String)> = actions.chunks_exact(2).map(|p| (p[0].clone(), p[1].chars().take(40).collect())).collect();
         let replaced = self.notes.borrow().iter().position(|n| replaces != 0 && n.id == replaces && n.sender == sender);
