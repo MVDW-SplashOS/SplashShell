@@ -170,6 +170,7 @@ fn put(from: &Path, to: &Path, moving: bool, p: &Progress, errors: &mut Vec<Stri
     if kind.is_dir() {
         if there.is_none() {
             fs::create_dir(to)?;
+            splash_folder::copy(from, to);
         }
         let mut whole = true;
         let mut entries: Vec<PathBuf> = fs::read_dir(from)?.collect::<io::Result<Vec<_>>>()?.into_iter().map(|e| e.path()).collect();

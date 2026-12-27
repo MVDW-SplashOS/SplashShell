@@ -95,7 +95,8 @@ like GNOME. The same binary is also the login screen
   otherwise or with Ctrl copied. Dragging icons is a drag as between apps
   too: files can be dropped in a window, on a folder icon or on the trash.
   Pictures and videos show what is in them (`src/thumbs.rs`, the same file
-  as in SplashFiles).
+  as in SplashFiles). A folder has the color and the icon it was given in
+  Files (`splash-folder` of SplashKit).
 - **New files** (`src/newfile.rs`, the same file as in SplashFiles) - a right
   click on the desktop makes a folder, an empty text file, document or file,
   or a copy of a template: whatever is in `~/Templates` (`XDG_TEMPLATES_DIR`),

@@ -27,6 +27,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde::Deserialize;
 use serde_json::Value;
+use splash_folder::Look;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -151,6 +152,8 @@ struct Icon {
     name: String,
     icon: &'static str,
     target: Target,
+    /// the color and the icon a folder was given (in Files)
+    look: Look,
 }
 
 /// The Desktop folder.
@@ -166,14 +169,14 @@ fn files(dir: &Path) -> Vec<Icon> {
     let mut all: Vec<_> = all
         .filter_map(|path| {
             let name = path.file_name()?.to_string_lossy().into_owned();
-            let ask = |flags| gio::File::for_path(&path).query_info("standard::name,standard::content-type", flags, gio::Cancellable::NONE).ok();
+            let ask = |flags| gio::File::for_path(&path).query_info(&format!("standard::name,standard::type,standard::content-type,{}", splash_folder::ATTRIBUTE), flags, gio::Cancellable::NONE).ok();
             if name.starts_with('.') || name.ends_with('~') {
                 return None;
             }
             // a broken link is there too
             let info = ask(gio::FileQueryInfoFlags::NONE).or_else(|| ask(gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS))?;
             let kind = newfile::content_type(&info).unwrap_or_default();
-            Some((kind != FOLDER, glib::FilenameCollationKey::from(name.as_str()), Icon { name, icon: "", target: Target::File(File { path, kind }) }))
+            Some((kind != FOLDER, glib::FilenameCollationKey::from(name.as_str()), Icon { name, icon: "", target: Target::File(File { path, kind }), look: Look::of(&info) }))
         })
         .take(MOST_FILES)
         .collect();
@@ -197,6 +200,12 @@ fn uri(path: &Path) -> Target {
     Target::Uri(gio::File::for_path(path).uri().into())
 }
 
+/// The folder it is for, when it is not one on the desktop.
+fn local(t: &Target) -> Option<PathBuf> {
+    let Target::Uri(uri) = t else { return None };
+    gio::File::for_uri(uri).path().filter(|p| p.parent().is_some())
+}
+
 /// The icons for these switches. `dir` is where a folder of the user is.
 fn icons(on: &[String], home: &Path, dir: impl Fn(glib::UserDirectory) -> Option<PathBuf>, drives: &[Drive], trash_full: bool) -> Vec<Icon> {
     let on = |key: &str| on.iter().any(|k| k == key);
@@ -204,7 +213,10 @@ fn icons(on: &[String], home: &Path, dir: impl Fn(glib::UserDirectory) -> Option
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut add = |name: &str, icon, target| out.push(Icon { name: name.into(), icon, target });
+    let mut add = |name: &str, icon, target| {
+        let look = local(&target).map(|p| Look::read(&p)).unwrap_or_default();
+        out.push(Icon { name: name.into(), icon, target, look });
+    };
     if on("desktop-this-pc") {
         add("This PC", "computer", uri(Path::new("/")));
     }
@@ -379,6 +391,8 @@ pub struct DesktopIcons {
     hint: RefCell<Option<(gtk::DrawingArea, gtk::Box)>>,
     menu: RefCell<Option<gtk::PopoverMenu>>,
     monitors: RefCell<Vec<gio::FileMonitor>>,
+    /// of the folders that are not on the desktop itself
+    looks: RefCell<HashMap<PathBuf, gio::FileMonitor>>,
     /// follows UDisks once drives are to be shown
     following: Cell<bool>,
     /// for that: it closes when nobody has it
@@ -426,6 +440,7 @@ impl DesktopIcons {
             hint: RefCell::default(),
             menu: RefCell::default(),
             monitors: RefCell::default(),
+            looks: RefCell::default(),
             following: Cell::new(false),
             bus: RefCell::default(),
             opacity: Cell::new(1.0),
@@ -575,6 +590,7 @@ impl DesktopIcons {
         let Some(over) = self.over.borrow().clone() else { return };
         let full = std::fs::read_dir(trash()).is_ok_and(|mut d| d.next().is_some());
         let wanted = icons(&self.on.borrow(), &glib::home_dir(), glib::user_special_dir, &self.drives.borrow(), full);
+        self.follow_looks(wanted.iter().filter_map(|i| local(&i.target)).collect());
         let mut wanted = wanted;
         if self.shows_files() {
             let dir = desktop_dir();
@@ -624,6 +640,9 @@ impl DesktopIcons {
     /// The one there is, also when the file has changed: a new one follows.
     fn set_picture(&self, s: &Shown) {
         let Target::File(f) = &s.icon.target else { return };
+        if !s.icon.look.is_plain() {
+            return;
+        }
         let Some(image) = s.tile.first_child().and_downcast::<gtk::Image>() else { return };
         match self.pictures.borrow().get(&f.path) {
             Some((_, Some(t))) => image.set_paintable(Some(t)),
@@ -971,6 +990,30 @@ impl DesktopIcons {
         ["desktop-icons", "desktop-files"].iter().all(|k| on.iter().any(|o| o == k))
     }
 
+    /// Home, Documents and so on: only how they look, not what is in them.
+    fn follow_looks(self: &Rc<Self>, folders: Vec<PathBuf>) {
+        let mut all = self.looks.borrow_mut();
+        all.retain(|p, _| folders.contains(p));
+        for p in folders {
+            if all.contains_key(&p) {
+                continue;
+            }
+            let Ok(m) = gio::File::for_path(&p).monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) else { continue };
+            let weak = Rc::downgrade(self);
+            let changed = debounced(200, move || {
+                let Some(this) = weak.upgrade() else { return };
+                this.show();
+            });
+            let folder = p.clone();
+            m.connect_changed(move |_, f, _, what| {
+                if what == gio::FileMonitorEvent::AttributeChanged && f.path().as_ref() == Some(&folder) {
+                    changed();
+                }
+            });
+            all.insert(p, m);
+        }
+    }
+
     /// What `watch` follows is only the folder itself while it was not there.
     fn follow_folder(self: &Rc<Self>, dir: &Path) {
         if self.folder.borrow().is_some() && dir.is_dir() {
@@ -1092,12 +1135,17 @@ impl DesktopIcons {
         let image = gtk::Image::builder().pixel_size(56).build();
         // as wide as the tile, whatever the name
         let label = gtk::Label::builder().label(&icon.name).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).tooltip_text(&icon.name).build();
-        if let Target::File(f) = &icon.target {
+        if !icon.look.is_plain() {
+            let base = if icon.icon.is_empty() { gio::content_type_get_icon(FOLDER) } else { gio::ThemedIcon::new(icon.icon).upcast() };
+            image.set_paintable(Some(&splash_folder::Folder::new(&icon.look, Some(base), &image)));
+        } else if let Target::File(f) = &icon.target {
             image.set_from_gicon(&gio::content_type_get_icon(&f.kind));
-            // what it ends in is worth seeing
-            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         } else {
             image.set_icon_name(Some(icon.icon));
+        }
+        if matches!(icon.target, Target::File(_)) {
+            // what it ends in is worth seeing
+            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         }
         let tile = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -1540,8 +1588,8 @@ mod tests {
 
     #[test]
     fn places_are_kept() {
-        let stick = |device: &str| Icon { name: "My Stick".into(), icon: "", target: Target::Drive(Drive { device: device.into(), name: "My Stick".into(), mount: None, removable: true }) };
-        let names = keys(&[stick("/dev/sdb1"), stick("/dev/sdc1"), Icon { name: "Trash".into(), icon: "", target: Target::Uri("trash:///".into()) }]);
+        let stick = |device: &str| Icon { name: "My Stick".into(), icon: "", target: Target::Drive(Drive { device: device.into(), name: "My Stick".into(), mount: None, removable: true }), look: Look::default() };
+        let names = keys(&[stick("/dev/sdb1"), stick("/dev/sdc1"), Icon { name: "Trash".into(), icon: "", target: Target::Uri("trash:///".into()), look: Look::default() }]);
         assert_eq!(names, ["drive:My Stick", "drive:My Stick#2", "trash:///"]);
         let kept: Kept = names.into_iter().zip([(0, 0), (-1, -3), (4, 2)]).map(|(k, (col, row))| (k, Slot { col, row })).collect();
         assert_eq!(parse(&write(&kept)), kept);
