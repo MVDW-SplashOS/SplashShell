@@ -92,7 +92,8 @@ like GNOME. The same binary is also the login screen
   trash together. Files dragged here from an app go to the Desktop folder,
   or to the folder, drive or trash whose icon they are dropped on
   (`src/ops.rs`, the same file as in SplashFiles): moved within a disk,
-  otherwise or with Ctrl copied.
+  otherwise or with Ctrl copied. Pictures and videos show what is in them
+  (`src/thumbs.rs`, the same file as in SplashFiles).
 - **New files** (`src/newfile.rs`, the same file as in SplashFiles) - a right
   click on the desktop makes a folder, an empty text file, document or file,
   or a copy of a template: whatever is in `~/Templates` (`XDG_TEMPLATES_DIR`),

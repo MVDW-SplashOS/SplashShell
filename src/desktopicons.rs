@@ -17,7 +17,7 @@
 //! drive or trash whose icon they are dropped on.
 
 use crate::newfile::{self, New};
-use crate::ops;
+use crate::{ops, thumbs};
 use crate::{apps, ask};
 use crate::desk::{self, Area, Block, Corner, Grid, Slot, Span};
 use crate::layout::BAR_HEIGHT;
@@ -27,6 +27,7 @@ use gtk::{gdk, gio, glib};
 use serde::Deserialize;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -35,6 +36,8 @@ const DECLARED: &str = include_str!("../data/settings/com.splashos.Shell.json");
 const ONE: Span = (1, 1);
 /// A press that moves further than this is a drag.
 const DRAG: f64 = 8.0;
+/// Larger pictures than this get no small one, as in Files.
+const MOST_PICTURE: u64 = 60 << 20;
 /// More files than this are not looked at.
 const MOST_FILES: usize = 200;
 
@@ -368,6 +371,27 @@ pub struct DesktopIcons {
     /// for that: it closes when nobody has it
     bus: RefCell<Option<gio::DBusConnection>>,
     opacity: Cell<f64>,
+    /// small pictures of files: the time of the file, None when it has none
+    pictures: RefCell<HashMap<PathBuf, (i64, Option<gdk::Texture>)>>,
+    /// they are being made, one after the other
+    making: Cell<bool>,
+}
+
+/// What a file on the desktop is a picture of: its time, and whether it is a
+/// video. None when it gets no small picture.
+fn pictured(file: &File) -> Option<(i64, bool)> {
+    let video = file.kind.starts_with("video/");
+    if !video && !file.kind.starts_with("image/") {
+        return None;
+    }
+    let m = file.path.metadata().ok().filter(|m| m.is_file() && m.len() > 0 && (video || m.len() <= MOST_PICTURE))?;
+    Some((std::os::unix::fs::MetadataExt::mtime(&m), video))
+}
+
+/// A small picture, for a thread.
+fn picture(path: &Path, video: bool, time: i64) -> Option<(glib::Bytes, [i32; 3], bool)> {
+    let b = thumbs::load(path, video, time)?;
+    Some((b.read_pixel_bytes(), [b.width(), b.height(), b.rowstride()], b.has_alpha()))
 }
 
 impl DesktopIcons {
@@ -391,6 +415,8 @@ impl DesktopIcons {
             following: Cell::new(false),
             bus: RefCell::default(),
             opacity: Cell::new(1.0),
+            pictures: RefCell::default(),
+            making: Cell::new(false),
         });
         let weak = Rc::downgrade(&this);
         this.watch(&settings_path(), move || {
@@ -553,6 +579,8 @@ impl DesktopIcons {
         };
         let wanted: Vec<_> = wanted.into_iter().zip(keys).zip(slots).filter_map(|((icon, key), slot)| Some((icon, key, slot?))).collect();
         if self.shown.borrow().iter().map(|s| (&s.icon, s.slot)).eq(wanted.iter().map(|(icon, _, slot)| (icon, *slot))) {
+            // but what is in a file may be new
+            self.make_pictures();
             return;
         }
         self.clear();
@@ -568,6 +596,67 @@ impl DesktopIcons {
         let chosen = self.chosen.borrow().iter().filter(|k| there(k)).cloned().collect();
         self.choose(chosen);
         self.set_opacity(self.opacity.get());
+        let is_shown = |p: &PathBuf| self.shown.borrow().iter().any(|s| matches!(&s.icon.target, Target::File(f) if f.path == *p));
+        self.pictures.borrow_mut().retain(|p, _| is_shown(p));
+        self.shown.borrow().iter().for_each(|s| self.set_picture(s));
+        self.make_pictures();
+    }
+
+    // ---- small pictures -----------------------------------------------------------------
+
+    /// The one there is, also when the file has changed: a new one follows.
+    fn set_picture(&self, s: &Shown) {
+        let Target::File(f) = &s.icon.target else { return };
+        let Some(image) = s.tile.first_child().and_downcast::<gtk::Image>() else { return };
+        match self.pictures.borrow().get(&f.path) {
+            Some((_, Some(t))) => image.set_paintable(Some(t)),
+            Some((_, None)) => image.set_from_gicon(&gio::content_type_get_icon(&f.kind)),
+            None => {}
+        }
+    }
+
+    fn make_pictures(self: &Rc<Self>) {
+        if self.making.replace(true) {
+            return;
+        }
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let mut later = false;
+            loop {
+                let now = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
+                let next = this.shown.borrow().iter().find_map(|s| {
+                    let Target::File(f) = &s.icon.target else { return None };
+                    let (time, video) = pictured(f)?;
+                    if this.pictures.borrow().get(&f.path).is_some_and(|(t, _)| *t == time) {
+                        return None;
+                    }
+                    // still being written, a download
+                    if (0..2).contains(&(now - time)) {
+                        later = true;
+                        return None;
+                    }
+                    Some((f.path.clone(), video, time))
+                });
+                let Some((path, video, time)) = next else { break };
+                let p = path.clone();
+                let made = gio::spawn_blocking(move || picture(&p, video, time)).await.ok().flatten();
+                let texture = made.map(|(data, [w, h, stride], alpha)| {
+                    let format = if alpha { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
+                    gdk::MemoryTexture::new(w, h, format, &data, stride as usize).upcast()
+                });
+                this.pictures.borrow_mut().insert(path.clone(), (time, texture));
+                this.shown.borrow().iter().filter(|s| matches!(&s.icon.target, Target::File(f) if f.path == path)).for_each(|s| this.set_picture(s));
+            }
+            this.making.set(false);
+            if later {
+                let weak = Rc::downgrade(&this);
+                glib::timeout_add_seconds_local_once(2, move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.make_pictures();
+                    }
+                });
+            }
+        });
     }
 
     // ---- selecting --------------------------------------------------------------------
