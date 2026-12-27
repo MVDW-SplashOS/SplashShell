@@ -164,7 +164,7 @@ impl QuickSettings {
             b
         };
         let settings = round("emblem-system-symbolic", "Settings");
-        let screenshot = round("camera-photo-symbolic", "Take a Screenshot");
+        let screenshot = round("screenshooter-symbolic", "Take a Screenshot");
         let edit = round("document-edit-symbolic", "Edit");
         for b in [&settings, &screenshot, &edit] {
             header.append(b);
@@ -251,7 +251,7 @@ impl QuickSettings {
         let dnd_tile = FeatureToggle::new("Do Not Disturb", false);
         dnd_tile.set_icon_name("notifications-disabled-symbolic");
         let tiling_tile = FeatureToggle::new("Tiling", false);
-        tiling_tile.set_icon_name("view-dual-symbolic");
+        tiling_tile.set_icon_name("tiling-symbolic");
         let media = Media::new();
         let notes_here = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let slots: Vec<(&'static str, gtk::Box)> = MENU
