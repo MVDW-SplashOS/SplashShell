@@ -1,6 +1,46 @@
 #!/bin/sh
 # splash-session - start the SplashOS desktop (Wayfire + splash-shell).
 # Started by greetd for the user after the login screen (splash-shell --greeter).
+# `splash-session --shell` is the second half: wayfire.ini runs it once
+# Wayfire is there, for the services of the session and splash-shell itself.
+
+if [ "$1" = --shell ]; then
+    # The order matters: first the environment for D-Bus activated and systemd
+    # user services, then the session target (without it xdg-desktop-portal does
+    # not start and apps wait minutes for it), then the shell, which is the
+    # first to ask for the portal.
+    dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP \
+        XDG_SESSION_TYPE XDG_SESSION_DESKTOP WAYFIRE_SOCKET GSK_RENDERER
+    timeout 10 systemctl --user start splash-session.target
+    # At a logout the portal of the old session asks for this one while there is
+    # no display. It fails, D-Bus does not notice and lets everybody wait for
+    # 120 s, also the shell of the next login. Started by hand, it takes its
+    # name and the waiting is over.
+    timeout 10 systemctl --user start xdg-desktop-portal-gtk.service
+
+    # Start the shell again when it crashes, not when it is told to stop (143:
+    # SIGTERM), and not for ever when it cannot start at all. GTK ends the
+    # program when it asks for a monitor that is gone, as after switching to
+    # another console while it was busy starting.
+    # Wayfire points autostarted programs' output at /dev/null: systemd-cat
+    # takes the messages to the journal (journalctl -t splash-shell).
+    quick=0
+    while :; do
+        began=$(date +%s)
+        systemd-cat --identifier=splash-shell splash-shell
+        code=$?
+        case $code in 0|143) exit 0 ;; esac
+        if [ $(($(date +%s) - began)) -lt 10 ]; then quick=$((quick + 1)); else quick=0; fi
+        if [ $quick -ge 5 ]; then
+            echo "splash-shell keeps stopping (exit $code): given up" | systemd-cat --identifier=splash-shell -p err
+            exit 1
+        fi
+        echo "splash-shell stopped (exit $code): starting it again" | systemd-cat --identifier=splash-shell -p warning
+        # the login animation is for the login
+        unset SPLASH_SHELL_INTRO
+        sleep 1
+    done
+fi
 
 export XDG_CURRENT_DESKTOP=SplashOS
 export XDG_SESSION_DESKTOP=splashos
@@ -49,11 +89,12 @@ config="${XDG_CONFIG_HOME:-$HOME/.config}/wayfire.ini"
 [ -f "$config" ] || config=/usr/share/splashos/wayfire.ini
 
 # Left over from an earlier login: the services of that session would keep its
-# WAYLAND_DISPLAY. wayfire.ini starts the target again.
-systemctl --user stop splash-session.target 2>/dev/null
+# WAYLAND_DISPLAY, or have failed when it went. graphical-session.target by
+# name: the portal, which needs it, keeps it from stopping with ours.
+# `splash-session --shell` starts them again.
+timeout 10 systemctl --user stop splash-session.target graphical-session.target 2>/dev/null
 
 # Wayfire's log into the journal (greetd would discard it): journalctl -t
 # wayfire. splash-shell does not inherit it (Wayfire's autostart points
-# children at /dev/null); wayfire.ini starts it under systemd-cat, so it
-# logs as -t splash-shell.
+# children at /dev/null); it logs as -t splash-shell, see above.
 exec systemd-cat --identifier=wayfire -- wayfire -c "$config"

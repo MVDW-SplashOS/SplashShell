@@ -241,8 +241,8 @@ scale also closes the overview.
 
 | File | Installed as | Role |
 |------|--------------|------|
-| `data/splash-session` | `/usr/bin/splash-session` | session launcher (environment, Flatpak data dirs, `wayfire -c ...`) |
-| `data/splash-session.target` | `/usr/lib/systemd/user/` | started by `wayfire.ini` before the shell; brings up `graphical-session.target`, which xdg-desktop-portal needs. A `~/.config/wayfire.ini` of your own needs the new `shell` line of `[autostart]` |
+| `data/splash-session` | `/usr/bin/splash-session` | session launcher (environment, Flatpak data dirs, `wayfire -c ...`); `splash-session --shell`, run by `wayfire.ini`, starts the services of the session and the portal, then `splash-shell`, again when it crashes |
+| `data/splash-session.target` | `/usr/lib/systemd/user/` | started by `splash-session --shell` before the shell; brings up `graphical-session.target`, which xdg-desktop-portal needs. A `~/.config/wayfire.ini` of your own needs the new `shell` line of `[autostart]` |
 | `data/wayfire.ini` | `/usr/share/splashos/wayfire.ini` | default Wayfire config; `~/.config/wayfire.ini` wins |
 | `data/com.splashos.power.gschema.xml` | `/usr/share/glib-2.0/schemas/` | when to sleep and what the power button does (`src/power.rs`, Settings › Power) |
 | `data/10_splashos-input.gschema.override` | `/usr/share/glib-2.0/schemas/` | defaults of the keyboard and touchpad settings, the same as `wayfire.ini` (`src/input.rs` hands the user's to Wayfire) |
@@ -250,7 +250,7 @@ scale also closes the overview.
 | `data/splashos.desktop` | `/usr/share/wayland-sessions/` | session entry |
 
 The login screen (`splash-shell --greeter`) starts `/usr/bin/splash-session` through greetd. Wayfire
-autostarts `splash-shell`; `splash-shell --overview` / `--apps` (Wayfire
+autostarts `splash-shell` (through `splash-session --shell`); `splash-shell --overview` / `--apps` (Wayfire
 bindings) forward to the running shell.
 
 ## Login screen
