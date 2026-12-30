@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<wayfire>
+	<plugin name="splash-decoration">
+		<_short>SplashOS Decoration</_short>
+		<_long>Title bars, shadows and edges to resize by, as libadwaita has them, for apps that ask the desktop to draw them (Qt and KDE apps, SDL, mpv).</_long>
+		<category>Desktop</category>
+	</plugin>
+</wayfire>

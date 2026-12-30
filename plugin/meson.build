@@ -45,7 +45,14 @@ shared_module('splash-tiling', 'splash-tiling.cpp',
   install: true,
   install_dir: plugindir)
 
+shared_module('splash-decoration', 'splash-decoration.cpp',
+  dependencies: [wayfire, wlroots, cairo, dependency('pangocairo'),
+    dependency('libdrm').partial_dependency(includes: true, compile_args: true)],
+  cpp_args: ['-DWLR_USE_UNSTABLE', '-DWAYFIRE_PLUGIN'],
+  install: true,
+  install_dir: plugindir)
+
 test('display-geometry', executable('test-display-geometry', 'test-display-geometry.cpp'))
 test('tiling-layout', executable('test-tiling-layout', 'test-tiling-layout.cpp'))
 
-install_data('splash-overview.xml', 'splash-displays.xml', 'splash-capture.xml', 'splash-windows.xml', 'splash-tiling.xml', install_dir: metadatadir)
+install_data('splash-overview.xml', 'splash-displays.xml', 'splash-capture.xml', 'splash-windows.xml', 'splash-tiling.xml', 'splash-decoration.xml', install_dir: metadatadir)

@@ -55,6 +55,7 @@
 #include <wayfire/plugins/ipc/ipc-helpers.hpp>
 #include <wayfire/plugins/ipc/ipc-method-repository.hpp>
 
+#include "splash-decoration.hpp"
 #include "splash-tiling.hpp"
 
 #include <algorithm>
@@ -440,6 +441,20 @@ class splash_windows_t : public wf::plugin_interface_t
 
         // one click, one menu
         last.clicked = false;
+        return tell_menu(view, last.at);
+    }
+
+    wf::signal::connection_t<window_menu_signal> on_title_bar = [=] (window_menu_signal *ev)
+    {
+        if (ev->view->get_output() && ev->view->is_mapped() && !ev->view->pending_fullscreen())
+        {
+            tell_menu(ev->view, ev->at);
+        }
+    };
+
+    bool tell_menu(wayfire_toplevel_view view, wf::pointf_t at)
+    {
+        auto output = view->get_output();
         const auto layout = output->get_layout_geometry();
         const auto window = view->get_geometry();
         auto wset = output->wset();
@@ -448,8 +463,8 @@ class splash_windows_t : public wf::plugin_interface_t
         event["event"]  = "splash-windows-menu";
         event["id"]     = view->get_id();
         event["output"] = output->to_string();
-        event["x"] = int(last.at.x) - layout.x;
-        event["y"] = int(last.at.y) - layout.y;
+        event["x"] = int(at.x) - layout.x;
+        event["y"] = int(at.y) - layout.y;
         event["width"]  = window.width;
         event["height"] = window.height;
         event["area"]   = wf::ipc::geometry_to_json(output->workarea->get_workarea());
@@ -677,6 +692,7 @@ class splash_windows_t : public wf::plugin_interface_t
         wf::get_core().bindings->add_key(cut_key, &on_cut);
         wf::get_core().bindings->add_key(paste_key, &on_paste);
         wf::get_core().connect(&on_motion);
+        wf::get_core().connect(&on_title_bar);
         wf::get_core().connect(&on_motion_absolute);
         ipc_repo->connect(&on_gone);
         ipc_repo->register_method("splash-windows/watch", ipc_watch);

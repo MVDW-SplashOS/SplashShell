@@ -11,7 +11,7 @@
 
 use crate::desktopicons::settings_path;
 use crate::system::debounced;
-use crate::wayfire::windows::{act, Watch};
+use crate::wayfire::windows::{act, look, Watch};
 use gtk::prelude::*;
 use gtk::{cairo, gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -65,6 +65,38 @@ thread_local! {
     static MENU: RefCell<Option<Rc<Menu>>> = const { RefCell::new(None) };
 }
 
+/// Tells the plugin that draws title bars for apps without their own (Qt)
+/// what those of our apps look like, now and when it changes.
+fn follow_look() {
+    let open = |schema: &str, keys: &[&str]| {
+        let found = gio::SettingsSchemaSource::default().and_then(|s| s.lookup(schema, true)).filter(|s| keys.iter().all(|k| s.has_key(k)))?;
+        Some(gio::Settings::new_full(&found, None::<&gio::SettingsBackend>, None))
+    };
+    let style = open("org.gnome.desktop.interface", &["color-scheme", "font-name"]);
+    let buttons = open(SCHEMA, &[LAYOUT]);
+    let desktop = open("com.splashos.desktop", &[MENU_KEY]);
+    let all: Vec<_> = [&style, &buttons, &desktop].into_iter().flatten().cloned().collect();
+    let tell = move || {
+        let mut now = json!({ "menu": desktop.as_ref().is_some_and(|s| s.boolean(MENU_KEY)) });
+        if let Some(s) = &style {
+            now["dark"] = json!(s.string("color-scheme") == "prefer-dark");
+            now["font"] = json!(s.string("font-name").as_str());
+        }
+        if let Some(s) = &buttons {
+            now["buttons"] = json!(s.string(LAYOUT).as_str());
+        }
+        look(now);
+    };
+    tell();
+    let changed = Rc::new(debounced(50, tell));
+    for settings in all {
+        let changed = changed.clone();
+        settings.connect_changed(None, move |_, _| changed());
+        // followed for as long as the shell runs
+        std::mem::forget(settings);
+    }
+}
+
 /// Applies the choice now, and when it changes.
 pub fn follow() {
     let watch: RefCell<Option<Watch>> = RefCell::default();
@@ -90,6 +122,7 @@ pub fn follow() {
         }
     };
     apply();
+    follow_look();
     let file = gio::File::for_path(settings_path());
     if let Ok(m) = file.monitor(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
         let changed = debounced(200, apply);

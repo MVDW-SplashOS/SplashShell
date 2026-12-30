@@ -8,9 +8,6 @@ export DESKTOP_SESSION=splashos
 export XDG_SESSION_TYPE=wayland
 export MOZ_ENABLE_WAYLAND=1
 export QT_QPA_PLATFORM=wayland
-# Qt apps draw their own title bar: the one that looks like libadwaita
-# (Qt only picks it by itself on GNOME)
-export QT_WAYLAND_DECORATION=adwaita
 export _JAVA_AWT_WM_NONREPARENTING=1
 # Electron and Chromium in a Flatpak cannot ask whether apps should describe
 # their texts (org.a11y.Bus is closed to them), and then do not: no points at

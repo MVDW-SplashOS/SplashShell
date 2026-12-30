@@ -243,6 +243,11 @@ pub mod windows {
         call("splash-windows/do", data);
     }
 
+    /// How the title bars look that the splash-decoration plugin draws.
+    pub fn look(look: Value) {
+        call("splash-decoration/look", look);
+    }
+
     /// A click on a maximize button is told instead of done, as long as
     /// somebody watches; without it the button maximizes.
     pub const MAXIMIZE: &str = "splash-windows/watch";
